@@ -9,6 +9,8 @@ const { PrefixStore } = require("./storage/prefix-store");
 const { createRegistry } = require("./commands/registry");
 const { executeCommand } = require("./commands/execute");
 const { syncCommands } = require("./sync-commands");
+const reseller = require("./features/reseller");
+const orderAlert = require("./features/order-alert");
 
 function createPrefixContext({ message, args, config, store, client }) {
   return {
@@ -76,7 +78,16 @@ function createBot() {
   });
 
   client.on(Events.MessageCreate, async (message) => {
+    // Webhook alerts are posted by bots, so check them before the bot filter.
+    if (await orderAlert.handleMessage(message, { config })) {
+      return;
+    }
+
     if (message.author.bot || !message.guild) {
+      return;
+    }
+
+    if (await reseller.handleMessage(message, { config, store, client })) {
       return;
     }
 
@@ -113,6 +124,7 @@ function createBot() {
 
   client.on(Events.InteractionCreate, async (interaction) => {
     if (!interaction.isChatInputCommand()) {
+      await reseller.handleInteraction(interaction, { config, store, client });
       return;
     }
 
