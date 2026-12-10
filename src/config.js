@@ -60,7 +60,11 @@ function optionalId(value, defaultValue = null) {
   }
 
   const trimmed = value.trim();
-  if (trimmed === "" || trimmed === "none") {
+  // Compose passes unset variables as "", so blank keeps the default; "none" turns it off.
+  if (trimmed === "") {
+    return defaultValue;
+  }
+  if (trimmed.toLowerCase() === "none") {
     return null;
   }
 
