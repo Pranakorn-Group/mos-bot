@@ -159,3 +159,27 @@ test("fallback modal uses a typed confirmation instead of a checkbox", () => {
   values.accept = "ok";
   assert.equal(readModalApplication(fields).errors.length, 1);
 });
+
+test("blank reseller env values (as passed by compose) keep the P5 defaults", () => {
+  const keys = ["DISCORD_TOKEN", "OWNER_ID", "RESELLER_ROLE_IDS", "RESELLER_CHAT_CHANNEL_ID", "RESELLER_LOG_CHANNEL_ID", "TICKET_CHANNEL_ID"];
+  const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  try {
+    process.env.DISCORD_TOKEN = "test-token";
+    process.env.OWNER_ID = "123456789012345678";
+    process.env.RESELLER_ROLE_IDS = "";
+    process.env.RESELLER_CHAT_CHANNEL_ID = "";
+    process.env.RESELLER_LOG_CHANNEL_ID = "";
+    process.env.TICKET_CHANNEL_ID = "none";
+    const { loadConfig } = require("../src/config");
+    const { reseller } = loadConfig();
+    assert.equal(reseller.roleIds.length, 3);
+    assert.equal(reseller.chatChannelId, "997111257863815188");
+    assert.equal(reseller.logChannelId, null);
+    assert.equal(reseller.ticketChannelId, null);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
