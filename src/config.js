@@ -43,10 +43,74 @@ function parseBoolean(value, defaultValue) {
   return !["false", "0", "no"].includes(String(value).toLowerCase());
 }
 
+function parseIdList(value, defaultValue = []) {
+  if (value == null || value.trim() === "") {
+    return defaultValue;
+  }
+
+  return value
+    .split(",")
+    .map((item) => item.trim())
+    .filter((item) => /^\d{15,25}$/.test(item));
+}
+
+function optionalId(value, defaultValue = null) {
+  if (value == null) {
+    return defaultValue;
+  }
+
+  const trimmed = value.trim();
+  if (trimmed === "" || trimmed === "none") {
+    return null;
+  }
+
+  return /^\d{15,25}$/.test(trimmed) ? trimmed : defaultValue;
+}
+
+// P5 SHOP defaults; override any of these through environment variables.
+const P5_DEFAULTS = {
+  resellerRoleIds: ["844077528754946078", "855671907084795906", "855847385283166219"],
+  resellerApplyChannelId: "997090751110451290",
+  resellerChatChannelId: "997111257863815188",
+  resellerRatesChannelId: "997111133376888903",
+  resellerGuideChannelId: "1042024000638947374",
+  ticketChannelId: "997090825655820358",
+  selunaShopUrl: "https://p5shop.seluna.cloud"
+};
+
+function loadResellerConfig() {
+  const roleIds = parseIdList(process.env.RESELLER_ROLE_IDS, P5_DEFAULTS.resellerRoleIds);
+
+  return {
+    enabled: parseBoolean(process.env.RESELLER_ENABLED, true),
+    // Index 0 = ระดับ 1 (given on sign-up), 1 = ระดับ 2, 2 = ระดับ 3.
+    roleIds,
+    applyChannelId: optionalId(process.env.RESELLER_APPLY_CHANNEL_ID, P5_DEFAULTS.resellerApplyChannelId),
+    chatChannelId: optionalId(process.env.RESELLER_CHAT_CHANNEL_ID, P5_DEFAULTS.resellerChatChannelId),
+    ratesChannelId: optionalId(process.env.RESELLER_RATES_CHANNEL_ID, P5_DEFAULTS.resellerRatesChannelId),
+    guideChannelId: optionalId(process.env.RESELLER_GUIDE_CHANNEL_ID, P5_DEFAULTS.resellerGuideChannelId),
+    ticketChannelId: optionalId(process.env.TICKET_CHANNEL_ID, P5_DEFAULTS.ticketChannelId),
+    logChannelId: optionalId(process.env.RESELLER_LOG_CHANNEL_ID, null),
+    autoReplyInApplyChannel: parseBoolean(process.env.RESELLER_AUTO_REPLY, true)
+  };
+}
+
 function loadConfig() {
   loadDotEnv();
 
+  const selunaShopUrl = (process.env.SELUNA_SHOP_URL || P5_DEFAULTS.selunaShopUrl).replace(/\/+$/, "");
+
   return {
+    reseller: loadResellerConfig(),
+    seluna: {
+      shopUrl: selunaShopUrl,
+      resellerClientId: process.env.SELUNA_RESELLER_CLIENT_ID || null,
+      resellerClientSecret: process.env.SELUNA_RESELLER_CLIENT_SECRET || null
+    },
+    orderAlert: {
+      channelId: optionalId(process.env.ORDER_ALERT_CHANNEL_ID, null),
+      mention: process.env.ORDER_ALERT_MENTION || ""
+    },
     discordToken: requireEnv("DISCORD_TOKEN"),
     ownerId: requireEnv("OWNER_ID"),
     defaultPrefix: process.env.DEFAULT_PREFIX || ".",

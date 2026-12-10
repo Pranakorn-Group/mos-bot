@@ -169,6 +169,7 @@ module.exports = {
   buildEvalEmbed,
   createTextCommand,
   ensureValue,
+  isAdmin,
 
   formatEvalValue,
   hasPermission,
