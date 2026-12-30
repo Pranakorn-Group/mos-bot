@@ -38,7 +38,15 @@ Both bots share the SQLite file. If one cannot log in, the other keeps running.
 
 - Shop bot: all existing commands, reseller and order alert, plus the slip check in ticket
   channels and the accumulated total (`/ยอดสะสม`, `/spend-admin`, `/slip-setup`).
-- Support bot: tickets, level-up and join/leave.
+- Support bot: tickets, level-up, join/leave and a member role button (`/role-panel`).
+
+Slip claims: a slip the provider never checked (no key, bad key, IP not allowed, no credit,
+4xx, 5xx, network) is released and can be checked again. A billed answer without a verdict
+(timeout, bank down, not found yet) and a check left pending for more than 2 minutes wait for
+an admin, who gets one retry button. A slip reference is counted once, whatever happens.
+
+All member-facing texts are in `src/messages.js`. Blanks the owner fills later are set with
+`/support-setup`; a line whose blank is empty is not shown.
 
 Every new feature has a switch (`/feature`) stored in SQLite and starts OFF, so a deploy alone
 changes nothing in the server. The slip key is read from `PRANAKORN_SLIP_APP_KEY` or from the

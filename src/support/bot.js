@@ -5,7 +5,7 @@ const { executeCommand } = require("../commands/execute");
 const { syncCommands } = require("../sync-commands");
 
 const features = [];
-for (const name of ["tickets", "welcome", "levels"]) {
+for (const name of ["tickets", "welcome", "levels", "roles"]) {
   try {
     features.push(require(`./${name}`));
   } catch (error) {
@@ -14,7 +14,7 @@ for (const name of ["tickets", "welcome", "levels"]) {
 }
 
 /**
- * "P5 SHOP Support" (second token): tickets, level-up and join/leave.
+ * "P5 SHOP Support" (second token): tickets, level-up, join/leave and the member role button.
  * Slash commands only. Every feature is OFF until an admin runs /feature.
  */
 function createSupportBot({ config, store, token, ClientClass = Client, shopBot = null }) {
