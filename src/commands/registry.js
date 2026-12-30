@@ -9,7 +9,7 @@ function loadCommands(dir) {
     .readdirSync(dir)
     .filter((file) => file.endsWith(".js") && !internalFiles.has(file))
     .sort()
-    .map((file) => require(path.join(dir, file)));
+    .map((file) => require(path.resolve(dir, file)));
 }
 
 /** Default: the original shop commands in this folder. Bots pass extra folders. */
