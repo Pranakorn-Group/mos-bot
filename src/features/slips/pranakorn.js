@@ -2,8 +2,10 @@
 // Every 200xxx answer is billed, including fake and not-found slips, so callers claim the QR first.
 
 const PATH = "/api/v1/verify/qr-code";
-const PRIMARY_MS = 50_000;
-const BUDGET_MS = 55_000;
+// The docs ask for at least 60 s on the primary host. The whole check stays under 100 s, which
+// is below the 2 min after which check.js treats a pending row as stuck.
+const PRIMARY_MS = 60_000;
+const BUDGET_MS = 100_000;
 const MIN_BACKUP_MS = 8_000;
 const PASS = new Set(["200000", "200001", "200200"]);
 

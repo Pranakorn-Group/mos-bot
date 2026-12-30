@@ -6,8 +6,13 @@ const FEATURES = {
   spend_total: "คำสั่ง /ยอดสะสม สำหรับลูกค้า (บอทร้าน)",
   tickets: "ระบบทิกเก็ต (บอท Support)",
   welcome: "ข้อความต้อนรับ/ลาก่อน (บอท Support)",
-  levels: "ระบบเลเวล (บอท Support)"
+  levels: "ระบบเลเวล (บอท Support)",
+  roles: "ปุ่มรับยศสมาชิก (บอท Support)"
 };
+
+// Slip rows that are done. Rows in any other state ('pending', 'released', 'retry') keep the QR
+// text so an admin can check the same slip again; a done row forgets it.
+const SLIP_DONE = new Set(["ok", "duplicate", "reject", "review", "wrong_receiver"]);
 
 function nowIso(now = new Date()) {
   return now.toISOString();
@@ -35,6 +40,7 @@ class ShopData {
         user_id TEXT NOT NULL,
         message_id TEXT,
         status TEXT NOT NULL,
+        qr_text TEXT,
         code TEXT,
         trans_ref TEXT,
         amount_satang INTEGER,
@@ -88,6 +94,9 @@ class ShopData {
         PRIMARY KEY (guild_id, user_id)
       );
     `);
+    // Databases made by an earlier build of this branch have no qr_text column yet.
+    const columns = db.prepare("PRAGMA table_info(slip_checks)").all().map((c) => c.name);
+    if (!columns.includes("qr_text")) db.exec("ALTER TABLE slip_checks ADD COLUMN qr_text TEXT");
   }
 
   transaction(fn) {
@@ -144,29 +153,72 @@ class ShopData {
   }
 
   // ---- slip checks ----
-  /** Claims a QR before any paid API call. Returns false when the same QR was seen before. Atomic. */
-  claimSlip({ qrHash, guildId, channelId, userId, messageId, now = new Date() }) {
+  /**
+   * Claims a QR before any paid API call. Atomic: a second copy of the same slip gets false,
+   * even in parallel. A 'released' row (the provider never checked it, so nothing was billed)
+   * can be claimed again.
+   */
+  claimSlip({ qrHash, qrText = null, guildId, channelId, userId, messageId, now = new Date() }) {
     const result = this.db.prepare(`
-      INSERT INTO slip_checks (qr_hash, guild_id, channel_id, user_id, message_id, status, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)
-      ON CONFLICT(qr_hash) DO NOTHING
-    `).run(qrHash, guildId ?? null, channelId ?? null, String(userId), messageId ?? null, nowIso(now), nowIso(now));
+      INSERT INTO slip_checks (qr_hash, guild_id, channel_id, user_id, message_id, status, qr_text, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?)
+      ON CONFLICT(qr_hash) DO UPDATE SET status = 'pending', guild_id = excluded.guild_id,
+        channel_id = excluded.channel_id, user_id = excluded.user_id, message_id = excluded.message_id,
+        qr_text = excluded.qr_text, code = NULL, reason = NULL, updated_at = excluded.updated_at
+      WHERE slip_checks.status = 'released'
+    `).run(qrHash, guildId ?? null, channelId ?? null, String(userId), messageId ?? null, qrText, nowIso(now), nowIso(now));
     return result.changes === 1;
+  }
+
+  /**
+   * Admin retry: takes the row back to 'pending' only if it is waiting for a retry, was released,
+   * or has been pending since before `staleBefore` (a crash or redeploy mid-check). Atomic, so two
+   * clicks cannot both run. The ledger key on the slip reference still stops a double count.
+   */
+  reclaimSlip(qrHash, { staleBefore, now = new Date() }) {
+    const result = this.db.prepare(`
+      UPDATE slip_checks SET status = 'pending', updated_at = ?
+      WHERE qr_hash = ? AND qr_text IS NOT NULL
+        AND (status IN ('retry', 'released') OR (status = 'pending' AND updated_at < ?))
+    `).run(nowIso(now), qrHash, nowIso(staleBefore));
+    return result.changes === 1;
+  }
+
+  /** Marks one pending row as stuck (waiting for an admin). True only for the caller that moved it. */
+  markSlipStuck(qrHash, { staleBefore, reason, now = new Date() }) {
+    const result = this.db.prepare(`
+      UPDATE slip_checks SET status = 'retry', code = 'STUCK', reason = ?, updated_at = ?
+      WHERE qr_hash = ? AND status = 'pending' AND updated_at < ? AND qr_text IS NOT NULL
+    `).run(reason, nowIso(now), qrHash, nowIso(staleBefore));
+    return result.changes === 1;
+  }
+
+  stalePendingSlips(staleBefore, limit = 20) {
+    return this.db.prepare(
+      "SELECT * FROM slip_checks WHERE status = 'pending' AND updated_at < ? ORDER BY updated_at LIMIT ?"
+    ).all(nowIso(staleBefore), limit);
   }
 
   getSlip(qrHash) {
     return this.db.prepare("SELECT * FROM slip_checks WHERE qr_hash = ?").get(qrHash) ?? null;
   }
 
-  releaseSlip(qrHash) {
-    this.db.prepare("DELETE FROM slip_checks WHERE qr_hash = ? AND status = 'pending'").run(qrHash);
+  /** The provider did not check it and did not bill it: the same slip may be checked again. */
+  releaseSlip(qrHash, { code = null, reason = null, now = new Date() } = {}) {
+    this.db.prepare(`
+      UPDATE slip_checks SET status = 'released', code = ?, reason = ?, updated_at = ?
+      WHERE qr_hash = ? AND status = 'pending'
+    `).run(code, reason, nowIso(now), qrHash);
   }
 
   finishSlip(qrHash, { status, code = null, transRef = null, amountSatang = null, reason = null, now = new Date() }) {
+    const done = SLIP_DONE.has(status);
+    // A late "no verdict" answer must not reopen a slip that another check already finished.
     this.db.prepare(`
-      UPDATE slip_checks SET status = ?, code = ?, trans_ref = ?, amount_satang = ?, reason = ?, updated_at = ?
-      WHERE qr_hash = ?
-    `).run(status, code, transRef, amountSatang, reason, nowIso(now), qrHash);
+      UPDATE slip_checks SET status = ?, code = ?, trans_ref = ?, amount_satang = ?, reason = ?, updated_at = ?,
+        qr_text = CASE WHEN ? THEN NULL ELSE qr_text END
+      WHERE qr_hash = ? AND (? OR status IN ('pending', 'retry', 'released'))
+    `).run(status, code, transRef, amountSatang, reason, nowIso(now), done ? 1 : 0, qrHash, done ? 1 : 0);
   }
 
   /**

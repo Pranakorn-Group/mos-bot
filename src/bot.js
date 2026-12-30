@@ -12,7 +12,12 @@ const { executeCommand } = require("./commands/execute");
 const { syncCommands } = require("./sync-commands");
 const reseller = require("./features/reseller");
 const orderAlert = require("./features/order-alert");
-const { createSlipChecker, createSlipHandler } = require("./features/slips/check");
+const {
+  announceStuck,
+  createSlipChecker,
+  createSlipHandler,
+  handleRetryInteraction
+} = require("./features/slips/check");
 const { createVerifier } = require("./features/slips/pranakorn");
 
 function createPrefixContext({ message, args, config, store, client }) {
@@ -62,10 +67,8 @@ function createShopBot({
     path.join(__dirname, "commands"),
     path.join(__dirname, "shop-commands")
   ]);
-  const slipHandler = createSlipHandler({
-    store,
-    checker: createSlipChecker({ store, verify })
-  });
+  const slipChecker = createSlipChecker({ store, verify });
+  const slipHandler = createSlipHandler({ store, checker: slipChecker });
   const intents = [
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMessages
@@ -83,6 +86,12 @@ function createShopBot({
     console.log(`Logged in as ${readyClient.user.tag}`);
     readyClient.user.setStatus("idle");
     readyClient.user.setActivity("P5 Shop", { type: ActivityType.Watching });
+
+    // Slip checks left half-done by a crash or redeploy get one admin notice with a retry button.
+    const sweep = () => announceStuck({ client: readyClient, store, checker: slipChecker })
+      .catch((error) => console.error("Stuck slip sweep failed:", error.message));
+    sweep();
+    setInterval(sweep, 60_000).unref?.();
 
     if (config.syncCommandsOnStartup) {
       try {
@@ -155,6 +164,12 @@ function createShopBot({
 
   client.on(Events.InteractionCreate, async (interaction) => {
     if (!interaction.isChatInputCommand()) {
+      try {
+        if (await handleRetryInteraction(interaction, { store, checker: slipChecker })) return;
+      } catch (error) {
+        console.error("Slip retry failed:", error);
+        return;
+      }
       await reseller.handleInteraction(interaction, { config, store, client });
       return;
     }

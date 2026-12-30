@@ -1,6 +1,8 @@
 // Level-up (replaces MEE6). Uses the same XP curve as MEE6 so old levels can be imported.
 // Off until /feature name:levels state:on.
 const { Events } = require("discord.js");
+const { TEXT, render } = require("../messages");
+const { TYPES } = require("./tickets");
 
 const DEFAULT_CHANNEL = "997090748145090622";
 const COOLDOWN_MS = 60_000;
@@ -29,7 +31,11 @@ function xpForLevel(level) {
 
 function noXpChannel(channel, store) {
   if (store.data.isBotTicketChannel(channel.id)) return true;
-  const parents = [store.data.getSetting("ticket_category"), ...store.data.getJsonSetting("slip_categories", [])].filter(Boolean);
+  const parents = [
+    store.data.getSetting("ticket_category"),
+    ...Object.keys(TYPES).map((type) => store.data.getSetting(`ticket_category:${type}`)),
+    ...store.data.getJsonSetting("slip_categories", [])
+  ].filter(Boolean);
   const ignored = store.data.getJsonSetting("level_ignore_channels", []);
   return parents.includes(channel.parentId) || ignored.includes(channel.id);
 }
@@ -55,7 +61,7 @@ function attach(client, { store }, random = Math.random) {
       const channel = await message.guild.channels.fetch(channelId).catch(() => null);
       if (!channel?.isTextBased?.()) return;
       await channel.send({
-        content: `🎉 ยินดีด้วยครับ <@${message.author.id}> เลเวลอัปเป็น **เลเวล ${after}** แล้ว`,
+        content: render(TEXT.levelUp, { user: `<@${message.author.id}>`, level: after }),
         allowedMentions: { users: [message.author.id] }
       });
     } catch (error) {

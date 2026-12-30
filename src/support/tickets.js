@@ -8,12 +8,14 @@ const {
   MessageFlags,
   PermissionFlagsBits
 } = require("discord.js");
+const { BUTTON, TEXT, ownerVars, render } = require("../messages");
 
 const TYPES = {
-  order: { label: "สั่งซื้อ", emoji: "🛒" },
-  issue: { label: "แจ้งปัญหา", emoji: "⚠️" },
-  graphic: { label: "กราฟฟิก", emoji: "🎨" },
-  web: { label: "เช่าเว็บ", emoji: "🌐" }
+  order: { ...BUTTON.order, slug: "สั่งซื้อ" },
+  issue: { ...BUTTON.issue, slug: "เคลม" },
+  graphic: { ...BUTTON.graphic, slug: "กราฟฟิก" },
+  // Web-rental rooms stay with the customer's website: only an admin can close them.
+  web: { ...BUTTON.web, slug: "เช่าเว็บ", permanent: true }
 };
 const DEFAULT_ADMIN_ROLES = ["870581056426901526"];
 const PREFIX = "p5t:";
@@ -56,45 +58,58 @@ const ephemeral = (interaction, content) => {
 function panelPayload() {
   const row = new ActionRowBuilder().addComponents(
     ...Object.entries(TYPES).map(([type, t]) =>
-      new ButtonBuilder().setCustomId(ID.open(type)).setLabel(t.label).setEmoji(t.emoji).setStyle(ButtonStyle.Secondary)
+      new ButtonBuilder()
+        .setCustomId(ID.open(type))
+        .setLabel(t.label)
+        .setEmoji(t.emoji)
+        .setStyle(t.primary ? ButtonStyle.Primary : ButtonStyle.Secondary)
     )
   );
   return {
-    content: "## ติดต่อร้านค้า P5 SHOP\nเลือกหัวข้อที่ต้องการ บอทจะเปิดห้องส่วนตัวให้คุณกับแอดมินครับ",
+    content: `## ${TEXT.panelTitle}\n${render(TEXT.panelBody)}`,
     components: [row],
     allowedMentions: { parse: [] }
   };
 }
 
-const openButtons = () =>
-  new ActionRowBuilder().addComponents(
+/** Short rules posted under the banner, before the panel. Lines with unfilled blanks are left out. */
+const rulesText = (store) => render(TEXT.rules, ownerVars(store));
+
+const openButtons = (type) => {
+  const close = TYPES[type]?.permanent ? BUTTON.closeAdmin : BUTTON.close;
+  return new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId(ID.claim).setLabel("รับเรื่อง").setEmoji("🙋").setStyle(ButtonStyle.Primary),
-    new ButtonBuilder().setCustomId(ID.close).setLabel("ปิดทิกเก็ต").setEmoji("🔒").setStyle(ButtonStyle.Danger)
+    new ButtonBuilder().setCustomId(ID.close).setLabel(close.label).setEmoji(close.emoji).setStyle(ButtonStyle.Secondary)
   );
+};
 
 const closedButtons = () =>
   new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId(ID.reopen).setLabel("เปิดอีกครั้ง").setEmoji("🔓").setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId(ID.remove).setLabel("ลบทิกเก็ต").setEmoji("🗑️").setStyle(ButtonStyle.Danger)
+    new ButtonBuilder().setCustomId(ID.remove).setLabel("ลบห้อง").setEmoji("🗑️").setStyle(ButtonStyle.Danger)
   );
 
 const confirmRow = (id, label) =>
   new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(ButtonStyle.Danger));
 
-function greeting(ticket, roles, slipCheckOn) {
-  const lines = [
-    `สวัสดีครับคุณ <@${ticket.user_id}>`,
-    "ร้านค้า P5 SHOP ยินดีให้บริการครับ",
-    `หัวข้อ: ${TYPES[ticket.type].emoji} ${TYPES[ticket.type].label}`
-  ];
-  if (slipCheckOn && ticket.type === "order") lines.push("ส่งรูปสลิปในห้องนี้ได้เลย ระบบจะตรวจให้อัตโนมัติครับ");
-  if (roles.length) lines.push(roles.map((id) => `<@&${id}>`).join(" "));
-  return lines.join("\n");
+/** Greeting for the ticket type, then the staff notice with the admin role ping. */
+function greeting(ticket, roles, vars = {}) {
+  const user = `<@${ticket.user_id}>`;
+  const hello = render(TEXT.greeting[ticket.type], { ...vars, user });
+  const staff = render(TEXT.staffNotice, {
+    type: TYPES[ticket.type].label,
+    user,
+    staff_role: roles.map((id) => `<@&${id}>`).join(" ")
+  });
+  return staff ? `${hello}\n\n-# ${staff}` : hello;
 }
 
 function channelName(type, number) {
-  return `${TYPES[type].label}-${String(number).padStart(4, "0")}`;
+  return `${TYPES[type].slug}-${String(number).padStart(4, "0")}`;
 }
+
+/** Category for a new room: the one set for this type, else the shared one. */
+const categoryFor = (store, type) => store.data.getSetting(`ticket_category:${type}`) || store.data.getSetting("ticket_category");
 
 function overwrites({ guild, userId, roles, selfId, shopBotId }) {
   const list = [
@@ -161,17 +176,17 @@ async function openTicket(interaction, type, { store, client, shopBot }) {
   const existing = store.data.getOpenTicket(guild.id, userId, type);
   if (existing) {
     const channel = existing.channel_id ? await guild.channels.fetch(existing.channel_id).catch(() => null) : null;
-    if (channel) return ephemeral(interaction, `คุณมีทิกเก็ต ${TYPES[type].label} เปิดอยู่แล้ว: <#${channel.id}>`);
+    if (channel) return ephemeral(interaction, render(TEXT.alreadyOpen, { channel: `<#${channel.id}>` }));
     // The room was removed by hand; free the slot.
     store.data.markTicketDeleted(existing.id);
   }
 
   const reserved = store.data.reserveTicket({ guildId: guild.id, userId, type });
-  if (!reserved) return ephemeral(interaction, `คุณมีทิกเก็ต ${TYPES[type].label} เปิดอยู่แล้ว`);
+  if (!reserved) return ephemeral(interaction, render(TEXT.alreadyOpen, { channel: "ห้องเดิม" }));
 
   const roles = adminRoles(store);
   try {
-    const category = store.data.getSetting("ticket_category");
+    const category = categoryFor(store, type);
     const channel = await guild.channels.create({
       name: channelName(type, reserved.number),
       type: ChannelType.GuildText,
@@ -182,20 +197,20 @@ async function openTicket(interaction, type, { store, client, shopBot }) {
     store.data.attachTicketChannel(reserved.id, channel.id);
     const ticket = store.data.getTicketByChannel(channel.id);
     await channel.send({
-      content: greeting(ticket, roles, store.data.isEnabled("slip_check")),
-      components: [openButtons()],
+      content: greeting(ticket, roles, ownerVars(store)),
+      components: [openButtons(type)],
       allowedMentions: { users: [userId], roles }
     });
-    return ephemeral(interaction, `เปิดทิกเก็ตแล้ว: <#${channel.id}>`);
+    return ephemeral(interaction, `เปิด ticket แล้วที่ <#${channel.id}>`);
   } catch (error) {
     store.data.dropTicket(reserved.id);
     console.error("Ticket create failed:", error);
-    return ephemeral(interaction, "เปิดทิกเก็ตไม่สำเร็จ กรุณาแจ้งแอดมินครับ");
+    return ephemeral(interaction, "เปิด ticket ไม่สำเร็จ แจ้งแอดมินได้เลยครับ");
   }
 }
 
 async function closeTicket(interaction, ticket, { store }) {
-  await interaction.update({ content: "กำลังปิดทิกเก็ต...", components: [] });
+  await interaction.update({ content: "กำลังปิด ticket...", components: [] });
   if (!store.data.closeTicket(ticket.id, interaction.user.id)) return;
   const channel = interaction.channel;
   const saved = await sendTranscript(channel, ticket, store).catch((error) => {
@@ -206,7 +221,7 @@ async function closeTicket(interaction, ticket, { store }) {
     console.error("Could not lock ticket:", error.message);
   });
   await channel.send({
-    content: `🔒 ทิกเก็ตถูกปิดโดย <@${interaction.user.id}>${saved ? "" : "\n(ยังไม่ได้บันทึก transcript: ตั้งห้องด้วย /ticket-setup)"}`,
+    content: `🔒 ticket ปิดแล้วโดย <@${interaction.user.id}>${saved ? "" : "\n(ยังไม่ได้บันทึก transcript: ตั้งห้องด้วย /ticket-setup)"}`,
     components: [closedButtons()],
     allowedMentions: { parse: [] }
   });
@@ -218,7 +233,7 @@ async function handleInteraction(interaction, deps) {
   if (!interaction.guild) return true;
 
   if (!store.data.isEnabled("tickets")) {
-    await ephemeral(interaction, "ระบบทิกเก็ตยังไม่เปิดใช้งานครับ");
+    await ephemeral(interaction, "ระบบ ticket ยังไม่เปิดใช้งานครับ");
     return true;
   }
 
@@ -232,10 +247,12 @@ async function handleInteraction(interaction, deps) {
   // Everything below works only in a channel this bot created.
   const ticket = store.data.getTicketByChannel(interaction.channelId);
   if (!ticket || ticket.status === "deleted") {
-    await ephemeral(interaction, "ห้องนี้ไม่ใช่ทิกเก็ตของบอทนี้");
+    await ephemeral(interaction, "ห้องนี้ไม่ใช่ ticket ของบอทนี้");
     return true;
   }
   const admin = isSupportAdmin(interaction.member, store);
+  // The customer may close their own room, except a permanent (web-rental) room.
+  const mayClose = admin || (interaction.user.id === ticket.user_id && !TYPES[ticket.type]?.permanent);
 
   switch (action) {
     case "claim":
@@ -245,22 +262,25 @@ async function handleInteraction(interaction, deps) {
       await interaction.reply({ content: `🙋 แอดมิน <@${interaction.user.id}> รับเรื่องนี้แล้วครับ`, allowedMentions: { parse: [] } });
       return true;
     case "close":
-      if (ticket.status !== "open") return ephemeral(interaction, "ทิกเก็ตนี้ปิดแล้ว").then(() => true);
-      if (!admin && interaction.user.id !== ticket.user_id) return ephemeral(interaction, "ปิดได้เฉพาะเจ้าของทิกเก็ตหรือแอดมิน").then(() => true);
+      if (ticket.status !== "open") return ephemeral(interaction, "ticket นี้ปิดแล้ว").then(() => true);
+      if (!mayClose) {
+        const why = TYPES[ticket.type]?.permanent ? "ห้องนี้อยู่กับเว็บของคุณไปตลอด ไม่ต้องปิดครับ" : "ปิดได้เฉพาะเจ้าของ ticket หรือแอดมิน";
+        return ephemeral(interaction, why).then(() => true);
+      }
       await interaction.reply({
-        content: "ยืนยันปิดทิกเก็ตนี้ไหมครับ?",
-        components: [confirmRow(ID.closeYes, "ยืนยันปิด")],
+        content: render(TEXT.closeConfirm),
+        components: [confirmRow(ID.closeYes, "ปิด ticket")],
         flags: MessageFlags.Ephemeral
       });
       return true;
     case "close-yes":
-      if (!admin && interaction.user.id !== ticket.user_id) return true;
+      if (!mayClose) return true;
       await closeTicket(interaction, ticket, deps);
       return true;
     case "reopen": {
       if (!admin) return ephemeral(interaction, "เฉพาะแอดมินเท่านั้น").then(() => true);
       if (!store.data.reopenTicket(ticket.id)) {
-        return ephemeral(interaction, "เปิดอีกครั้งไม่ได้: ทิกเก็ตยังเปิดอยู่ หรือลูกค้ามีทิกเก็ตหัวข้อนี้เปิดอยู่แล้ว").then(() => true);
+        return ephemeral(interaction, "เปิดอีกครั้งไม่ได้: ticket ยังเปิดอยู่ หรือลูกค้ามี ticket เรื่องนี้เปิดอยู่แล้ว").then(() => true);
       }
       await interaction.channel.permissionOverwrites.edit(ticket.user_id, {
         ViewChannel: true,
@@ -269,8 +289,8 @@ async function handleInteraction(interaction, deps) {
         AttachFiles: true
       });
       await interaction.reply({
-        content: `🔓 เปิดทิกเก็ตอีกครั้งแล้ว <@${ticket.user_id}>`,
-        components: [openButtons()],
+        content: `🔓 เปิด ticket อีกครั้งแล้ว <@${ticket.user_id}>`,
+        components: [openButtons(ticket.type)],
         allowedMentions: { users: [ticket.user_id] }
       });
       return true;
@@ -278,7 +298,7 @@ async function handleInteraction(interaction, deps) {
     case "delete":
       if (!admin) return ephemeral(interaction, "ลบได้เฉพาะแอดมิน").then(() => true);
       await interaction.reply({
-        content: "ยืนยันลบห้องทิกเก็ตนี้ถาวรไหมครับ?",
+        content: "ลบห้อง ticket นี้ถาวรเลยไหมครับ",
         components: [confirmRow(ID.removeYes, "ยืนยันลบ")],
         flags: MessageFlags.Ephemeral
       });
@@ -298,8 +318,12 @@ async function handleInteraction(interaction, deps) {
 }
 
 module.exports = {
+  ID,
   TYPES,
   adminRoles,
+  categoryFor,
+  openButtons,
+  rulesText,
   formatTranscript,
   greeting,
   handleInteraction,

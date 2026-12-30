@@ -1,8 +1,10 @@
 // Slip check in ticket channels (shop bot). Off until an admin runs /feature slip_check on.
 const crypto = require("node:crypto");
+const { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, PermissionFlagsBits } = require("discord.js");
 const { isSlipQr, readQr } = require("./qr");
-const { evaluateSlip, promptPayReceiver } = require("./evaluate");
+const { CODE_TEXT, evaluateSlip, promptPayReceiver } = require("./evaluate");
 const { promptPayId } = require("../promptpay");
+const { BUTTON, TEXT, ownerVars, render } = require("../../messages");
 
 const MAX_BYTES = 8 * 1024 * 1024;
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/jpg"]);
@@ -10,10 +12,26 @@ const MAX_IMAGES_PER_MESSAGE = 3;
 const RATE_LIMIT = { count: 6, windowMs: 10 * 60_000 };
 const DEFAULT_LOOKBACK_MS = 3 * 24 * 60 * 60_000;
 const PAY_GRACE_MS = 30 * 60_000;
+// A check takes at most about 100 s (see pranakorn.js), so a row pending longer is stuck.
+const STUCK_MS = 2 * 60_000;
 const DEFAULT_ADMIN_ROLE = "870581056426901526";
 const ALLOWED_HOSTS = new Set(["cdn.discordapp.com", "media.discordapp.net"]);
-// Not billed by the provider, so the same picture may be sent again later.
-const RETRYABLE = new Set(["PN_UNREACHABLE", "PN_PROVIDER_UNAVAILABLE", "PN_NO_KEY"]);
+const RETRY_PREFIX = "p5s:retry:";
+
+// What a provider answer means for the claim (https://slip.pranakorn.co.th/docs, Billing):
+// - a verdict (billed): the slip is done.
+// - "retry": billed or maybe billed, but no verdict (timeout, bad answer, bank down, not found yet).
+//   Never retried by itself; an admin may press the retry button once the cause is fixed.
+// - "release": the bank was never asked, so nothing was billed (no key, bad key, IP not allowed,
+//   no credit, rate limit, 4xx, 5xx, network). The same slip may simply be checked again.
+const VERDICTS = new Set(["200200", "200401", "200403", "200500", "200501"]);
+const NO_VERDICT = new Set(["PN_TIMEOUT", "PN_BAD_ANSWER", "PN_UNVERIFIED"]);
+
+function claimEffect(code) {
+  if (VERDICTS.has(code)) return "verdict";
+  if (NO_VERDICT.has(code) || /^200\d{3}$/.test(code)) return "retry";
+  return "release";
+}
 
 function qrHash(qr) {
   return crypto.createHash("sha256").update(String(qr).replace(/\s/g, "").toUpperCase()).digest("hex");
@@ -28,24 +46,18 @@ function shopReceivers(store) {
   return fromPromptPay ? [fromPromptPay] : [];
 }
 
+const reasonFor = (code) => `${CODE_TEXT[code] || "ระบบตรวจสลิปใช้งานไม่ได้ชั่วคราว"} (${code})`;
+
 function createSlipChecker({ store, verify, now = () => new Date() }) {
-  /** Core rules for one QR text. Same QR or same reference never counts twice. */
-  async function checkQr({ qr, guildId, channelId, userId, messageId }) {
-    if (!isSlipQr(qr)) return { status: "not_slip" };
+  const staleBefore = () => new Date(now().getTime() - STUCK_MS);
+
+  /** Verifies a claimed row and finishes it. Same reference never counts twice (ledger key). */
+  async function run(hash, { qr, guildId, channelId, userId }) {
     const receivers = shopReceivers(store);
-    if (!receivers.length) return { status: "REVIEW", reason: "ยังไม่ได้ตั้งค่าบัญชีรับเงินของร้าน" };
-
-    const hash = qrHash(qr);
-    const at = now();
-    // Claim before the paid call: a second copy of the same slip stops here, even in parallel.
-    if (!store.data.claimSlip({ qrHash: hash, guildId, channelId, userId, messageId, now: at })) {
-      return { status: "seen", previous: store.data.getSlip(hash) };
-    }
-
     const open = channelId ? store.data.getOpenPayment(channelId) : null;
     const notBefore = open
       ? new Date(new Date(open.created_at).getTime() - PAY_GRACE_MS)
-      : new Date(at.getTime() - DEFAULT_LOOKBACK_MS);
+      : new Date(now().getTime() - DEFAULT_LOOKBACK_MS);
 
     let result;
     try {
@@ -55,8 +67,14 @@ function createSlipChecker({ store, verify, now = () => new Date() }) {
       result = { code: "PN_UNREACHABLE", data: null };
     }
 
-    if (RETRYABLE.has(result.code)) {
-      store.data.releaseSlip(hash);
+    const effect = claimEffect(result.code);
+    if (effect === "release") {
+      store.data.releaseSlip(hash, { code: result.code, reason: reasonFor(result.code), now: now() });
+      return { status: "RELEASED", reason: reasonFor(result.code), qrHash: hash };
+    }
+    if (effect === "retry") {
+      store.data.finishSlip(hash, { status: "retry", code: result.code, reason: reasonFor(result.code), now: now() });
+      return { status: "RETRY", reason: reasonFor(result.code), qrHash: hash };
     }
 
     const verdict = evaluateSlip(result, {
@@ -65,31 +83,55 @@ function createSlipChecker({ store, verify, now = () => new Date() }) {
       now: now(),
       openAmountSatang: open ? open.amount_satang : null
     });
-
     if (verdict.kind !== "OK") {
-      if (!RETRYABLE.has(result.code)) {
-        store.data.finishSlip(hash, { status: verdict.kind.toLowerCase(), code: result.code, reason: verdict.reason });
-      }
+      store.data.finishSlip(hash, { status: verdict.kind.toLowerCase(), code: result.code, reason: verdict.reason, now: now() });
       return { status: verdict.kind, reason: verdict.reason };
     }
 
-    const recorded = store.data.recordSlip({
-      qrHash: hash,
-      guildId,
-      userId,
-      transRef: verdict.transRef,
-      amountSatang: verdict.satang
-    });
+    const recorded = store.data.recordSlip({ qrHash: hash, guildId, userId, transRef: verdict.transRef, amountSatang: verdict.satang });
     if (!recorded) return { status: "duplicate_ref", verdict };
 
     let amount = verdict.amount;
-    if (amount === "match" && !store.data.markPaymentPaid(channelId, verdict.transRef)) {
-      amount = "none";
-    }
+    if (amount === "match" && !store.data.markPaymentPaid(channelId, verdict.transRef)) amount = "none";
     return { status: "OK", verdict, amount, openAmountSatang: open?.amount_satang ?? null };
   }
 
-  return { checkQr };
+  /** A customer posted a slip. */
+  async function checkQr({ qr, guildId, channelId, userId, messageId }) {
+    if (!isSlipQr(qr)) return { status: "not_slip" };
+    if (!shopReceivers(store).length) return { status: "REVIEW", reason: "ยังไม่ได้ตั้งค่าบัญชีรับเงินของร้าน" };
+
+    const hash = qrHash(qr);
+    // Claim before the paid call: a second copy of the same slip stops here, even in parallel.
+    if (!store.data.claimSlip({ qrHash: hash, qrText: qr, guildId, channelId, userId, messageId, now: now() })) {
+      const previous = store.data.getSlip(hash);
+      if (previous?.status === "pending" && store.data.markSlipStuck(hash, { staleBefore: staleBefore(), reason: "ตรวจค้าง (บอทหยุดระหว่างตรวจ)", now: now() })) {
+        return { status: "RETRY", reason: "ตรวจค้าง (บอทหยุดระหว่างตรวจ)", qrHash: hash };
+      }
+      return { status: "seen", previous };
+    }
+    return run(hash, { qr, guildId, channelId, userId });
+  }
+
+  /**
+   * Admin pressed retry. The claim is taken at once (synchronously), so two clicks never both run.
+   * Returns null when there is nothing to retry, else a promise of the outcome.
+   */
+  function retry(hash) {
+    if (!store.data.reclaimSlip(hash, { staleBefore: staleBefore(), now: now() })) return null;
+    const row = store.data.getSlip(hash);
+    return run(hash, { qr: row.qr_text, guildId: row.guild_id, channelId: row.channel_id, userId: row.user_id });
+  }
+
+  /** Rows left 'pending' by a crash or redeploy. Each row is returned once. */
+  function takeStuck() {
+    const before = staleBefore();
+    return store.data
+      .stalePendingSlips(before)
+      .filter((row) => store.data.markSlipStuck(row.qr_hash, { staleBefore: before, reason: "ตรวจค้าง (บอทหยุดระหว่างตรวจ)", now: now() }));
+  }
+
+  return { checkQr, retry, takeStuck };
 }
 
 function baht(satang) {
@@ -102,45 +144,128 @@ function thaiTime(date) {
 
 const shortRef = (ref) => `…${String(ref).slice(-6)}`;
 
-/** Customer-facing text. No names, no account numbers. `admin` = ping the admin role. */
-function formatOutcome(outcome) {
+/**
+ * Text for the ticket. No names, no account numbers.
+ * `admin` = ping the admin role; `note` = small line for the admin; `retryHash` = add the retry button.
+ */
+function formatOutcome(outcome, vars = {}) {
+  const say = (lines, extra = {}) => render(lines, { ...vars, ...extra });
   switch (outcome.status) {
     case "OK": {
       const { verdict } = outcome;
-      const lines = [
-        `✅ ตรวจสอบสำเร็จ ยอดเงิน ${baht(verdict.satang)} บาท`,
-        `เวลาโอน: ${thaiTime(verdict.at)}`,
-        `เลขอ้างอิง: ${shortRef(verdict.transRef)}`
-      ];
-      if (outcome.amount === "match") {
-        lines.push("ยอดตรงกับยอดที่ต้องชำระในทิกเก็ตนี้ แอดมินจะดำเนินการต่อให้ครับ");
-        return { content: lines.join("\n"), admin: false };
-      }
       if (outcome.amount === "mismatch") {
-        lines.push(`ยอดในสลิปไม่ตรงกับยอดที่ต้องชำระ (${baht(outcome.openAmountSatang)} บาท) รอแอดมินตรวจสอบสักครู่ครับ`);
-        return { content: lines.join("\n"), admin: true };
+        return {
+          content: say(TEXT.slipMismatch, { amount: baht(verdict.satang), expected: baht(outcome.openAmountSatang) }),
+          admin: true
+        };
       }
-      lines.push("สลิปถูกต้อง รอแอดมินยืนยันรายการสั่งซื้อครับ");
-      return { content: lines.join("\n"), admin: true };
-    }
-    case "seen":
       return {
-        content: outcome.previous?.status === "pending"
-          ? "สลิปนี้กำลังตรวจอยู่ครับ"
-          : "สลิปนี้ถูกส่งตรวจไปแล้ว ไม่นับซ้ำครับ หากมีปัญหารอแอดมินตรวจสอบ",
-        admin: outcome.previous?.status !== "pending"
+        content: say(TEXT.slipPass, { amount: baht(verdict.satang), time: thaiTime(verdict.at), ref: shortRef(verdict.transRef) }),
+        admin: outcome.amount !== "match"
       };
+    }
+    case "seen": {
+      const previous = outcome.previous?.status;
+      if (previous === "pending") return { content: say(TEXT.slipWait), admin: false };
+      if (previous === "ok" || previous === "duplicate") return { content: say(TEXT.slipUsed), admin: true };
+      if (previous === "wrong_receiver") return { content: say(TEXT.slipWrongReceiver), admin: true };
+      const waiting = previous === "retry";
+      return {
+        content: say(TEXT.slipWait),
+        admin: true,
+        note: outcome.previous?.reason || null,
+        retryHash: waiting ? outcome.previous.qr_hash : null
+      };
+    }
     case "duplicate_ref":
-      return { content: "สลิปนี้เคยถูกใช้แล้ว ไม่นับซ้ำครับ รอแอดมินตรวจสอบ", admin: true };
+      return { content: say(TEXT.slipUsed), admin: true };
     case "WRONG_RECEIVER":
-      return { content: "❌ สลิปนี้ไม่ได้โอนเข้าบัญชีของร้าน รอแอดมินตรวจสอบครับ", admin: true };
-    case "REJECT":
-      return { content: `❌ ตรวจสลิปไม่ผ่าน: ${outcome.reason} รอแอดมินตรวจสอบครับ`, admin: true };
+      return { content: say(TEXT.slipWrongReceiver), admin: true };
     case "not_slip":
-      return { content: "ไม่พบ QR ของสลิปโอนเงินในรูปนี้ รอแอดมินตรวจสอบครับ", admin: true };
+      return { content: say(TEXT.slipUnreadable), admin: false };
+    case "RETRY":
+    case "RELEASED":
+      return { content: say(TEXT.slipWait), admin: true, note: outcome.reason, retryHash: outcome.qrHash };
     default:
-      return { content: `ตรวจสลิปอัตโนมัติไม่ได้ (${outcome.reason || "ไม่ทราบสาเหตุ"}) รอแอดมินตรวจสอบครับ`, admin: true };
+      return { content: say(TEXT.slipWait), admin: true, note: outcome.reason || null };
   }
+}
+
+const retryRow = (hash) =>
+  new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`${RETRY_PREFIX}${hash}`)
+      .setLabel(BUTTON.slipRetry.label)
+      .setEmoji(BUTTON.slipRetry.emoji)
+      .setStyle(ButtonStyle.Secondary)
+  );
+
+/** Message payload for a slip answer: text, admin ping, admin note, retry button. */
+function slipPayload(store, reply) {
+  const role = store.data.getSetting("slip_admin_role", DEFAULT_ADMIN_ROLE);
+  const lines = [reply.content];
+  if (reply.admin && role) lines.push(`-# <@&${role}>${reply.note ? ` ${reply.note}` : ""}`);
+  return {
+    content: lines.join("\n"),
+    components: reply.retryHash ? [retryRow(reply.retryHash)] : [],
+    allowedMentions: { parse: [], roles: reply.admin && role ? [role] : [], repliedUser: false }
+  };
+}
+
+function isSlipAdmin(member, store) {
+  if (!member) return false;
+  if (member.permissions?.has?.(PermissionFlagsBits.ManageGuild)) return true;
+  const roles = [
+    store.data.getSetting("slip_admin_role", DEFAULT_ADMIN_ROLE),
+    ...(store.data.getJsonSetting("ticket_admin_roles", []) || [])
+  ].filter(Boolean);
+  return roles.some((id) => member.roles?.cache?.has(id));
+}
+
+/** The admin-only retry button. Handled by the shop bot. */
+async function handleRetryInteraction(interaction, { store, checker }) {
+  if (!interaction.isButton?.() || !interaction.customId.startsWith(RETRY_PREFIX)) return false;
+  const hash = interaction.customId.slice(RETRY_PREFIX.length);
+  const answer = (content) => interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+  if (!interaction.guild || !isSlipAdmin(interaction.member, store)) {
+    await answer("ปุ่มนี้สำหรับแอดมินเท่านั้นครับ");
+    return true;
+  }
+  if (!store.data.isEnabled("slip_check")) {
+    await answer("ระบบตรวจสลิปปิดอยู่ (/feature name:slip_check state:on)");
+    return true;
+  }
+  const row = store.data.getSlip(hash);
+  const running = checker.retry(hash);
+  if (!running) {
+    await answer("สลิปนี้ตรวจเสร็จแล้ว หรือกำลังตรวจอยู่ครับ");
+    return true;
+  }
+  // Take the button away from the old notice; the new answer brings its own if still needed.
+  await interaction.update({ components: [] }).catch(() => {});
+  const result = await running;
+  const payload = slipPayload(store, formatOutcome(result, ownerVars(store)));
+  await interaction.channel.send({
+    ...payload,
+    ...(row?.message_id ? { reply: { messageReference: row.message_id, failIfNotExists: false } } : {})
+  });
+  return true;
+}
+
+/** Posts one notice per stuck row (crash or redeploy mid-check) with the retry button. */
+async function announceStuck({ client, store, checker }) {
+  if (!store.data.isEnabled("slip_check")) return 0;
+  let sent = 0;
+  for (const row of checker.takeStuck()) {
+    const channel = row.channel_id ? await client.channels.fetch(row.channel_id).catch(() => null) : null;
+    if (!channel?.isTextBased?.()) continue;
+    const reply = { content: render(TEXT.slipWait, ownerVars(store)), admin: true, note: row.reason || "ตรวจค้าง", retryHash: row.qr_hash };
+    await channel
+      .send({ ...slipPayload(store, reply), ...(row.message_id ? { reply: { messageReference: row.message_id, failIfNotExists: false } } : {}) })
+      .then(() => { sent += 1; })
+      .catch((error) => console.error("Stuck slip notice failed:", error.message));
+  }
+  return sent;
 }
 
 function createRateLimiter({ count, windowMs } = RATE_LIMIT, now = () => Date.now()) {
@@ -196,28 +321,34 @@ function createSlipHandler({ store, checker, fetchImpl = fetch, limiter = create
     return next;
   }
 
-  async function reply(message, { content, admin }) {
-    const role = store.data.getSetting("slip_admin_role", DEFAULT_ADMIN_ROLE);
-    const text = admin && role ? `${content}\n<@&${role}>` : content;
-    await message.reply({
-      content: text,
-      allowedMentions: { parse: [], roles: admin && role ? [role] : [], repliedUser: false }
-    });
+  const say = (lines) => render(lines, ownerVars(store));
+
+  async function reply(message, outcome) {
+    await message.reply(slipPayload(store, outcome));
+  }
+
+  // Images in issue or graphic tickets are often screenshots, so stay quiet when there is no QR.
+  function expectsSlip(message) {
+    const ticket = store.data.getTicketByChannel(message.channelId);
+    return !ticket || ticket.type === "order";
   }
 
   async function processOne(message, attachment) {
+    const loud = expectsSlip(message);
     if (attachment.size > MAX_BYTES) {
-      return reply(message, { content: "รูปใหญ่เกิน 8 MB ตรวจอัตโนมัติไม่ได้ รอแอดมินตรวจสอบครับ", admin: true });
+      return loud ? reply(message, { content: say(TEXT.slipWait), admin: true, note: "รูปใหญ่เกิน 8 MB" }) : null;
     }
     let buffer;
     try {
       buffer = await download(attachment, fetchImpl);
     } catch (error) {
       console.error("Slip download failed:", error.message);
-      return reply(message, { content: "โหลดรูปสลิปไม่สำเร็จ รอแอดมินตรวจสอบครับ", admin: true });
+      return loud ? reply(message, { content: say(TEXT.slipWait), admin: true, note: "โหลดรูปไม่สำเร็จ" }) : null;
     }
     const qr = readQr(buffer);
-    if (!qr) return reply(message, formatOutcome({ status: "not_slip" }));
+    if (!qr || !isSlipQr(qr)) {
+      return loud ? reply(message, formatOutcome({ status: "not_slip" }, ownerVars(store))) : null;
+    }
     const outcome = await checker.checkQr({
       qr,
       guildId: message.guild.id,
@@ -225,7 +356,7 @@ function createSlipHandler({ store, checker, fetchImpl = fetch, limiter = create
       userId: message.author.id,
       messageId: message.id
     });
-    return reply(message, formatOutcome(outcome));
+    return reply(message, formatOutcome(outcome, ownerVars(store)));
   }
 
   return async function handleMessage(message) {
@@ -236,7 +367,7 @@ function createSlipHandler({ store, checker, fetchImpl = fetch, limiter = create
     if (!images.length) return false;
 
     if (!limiter(message.author.id)) {
-      await reply(message, { content: "ส่งสลิปถี่เกินไป กรุณารอสักครู่แล้วแอดมินจะตรวจให้ครับ", admin: false }).catch(() => {});
+      await reply(message, { content: say(TEXT.slipTooFast), admin: false }).catch(() => {});
       return true;
     }
 
@@ -246,7 +377,7 @@ function createSlipHandler({ store, checker, fetchImpl = fetch, limiter = create
         await processOne(message, attachment).catch((error) => console.error("Slip check failed:", error));
       }
       if (images.length > MAX_IMAGES_PER_MESSAGE) {
-        await reply(message, { content: `ตรวจได้ครั้งละ ${MAX_IMAGES_PER_MESSAGE} รูป รูปที่เหลือรอแอดมินตรวจครับ`, admin: true }).catch(() => {});
+        await reply(message, { content: say(TEXT.slipWait), admin: true, note: `ตรวจอัตโนมัติได้ครั้งละ ${MAX_IMAGES_PER_MESSAGE} รูป` }).catch(() => {});
       }
     });
     return true;
@@ -254,7 +385,13 @@ function createSlipHandler({ store, checker, fetchImpl = fetch, limiter = create
 }
 
 module.exports = {
+  STUCK_MS,
+  announceStuck,
   baht,
+  claimEffect,
+  handleRetryInteraction,
+  isSlipAdmin,
+  slipPayload,
   createRateLimiter,
   createSlipChecker,
   createSlipHandler,
