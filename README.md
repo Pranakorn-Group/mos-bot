@@ -31,6 +31,19 @@ Useful scripts:
 - `npm test` for unit tests
 - `npm run sync:commands` to force command registration
 
+## Two bots in one deployment
+
+`DISCORD_TOKEN` takes one token (shop bot only, same as before) or `shopToken,supportToken`.
+Both bots share the SQLite file. If one cannot log in, the other keeps running.
+
+- Shop bot: all existing commands, reseller and order alert, plus the slip check in ticket
+  channels and the accumulated total (`/ยอดสะสม`, `/spend-admin`, `/slip-setup`).
+- Support bot: tickets, level-up and join/leave.
+
+Every new feature has a switch (`/feature`) stored in SQLite and starts OFF, so a deploy alone
+changes nothing in the server. The slip key is read from `PRANAKORN_SLIP_APP_KEY` or from the
+file `pranakorn-slip.key` next to the database.
+
 ## Environment variables
 
 - `DISCORD_TOKEN`: required bot token

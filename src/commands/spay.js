@@ -1,5 +1,6 @@
 const { ContainerBuilder, MessageFlags } = require("discord.js");
 const { createTextCommand, parseAmount } = require("./helpers");
+const { rememberOpenAmount } = require("../features/slips/open-amount");
 
 module.exports = createTextCommand({
     name: "spay",
@@ -16,6 +17,7 @@ module.exports = createTextCommand({
     ],
     async execute(context) {
       const amount = parseAmount(context, "amount", 0, "ใส่ค่าด้วย");
+      rememberOpenAmount(context, amount);
       const fee = (amount * 1.2).toFixed(2);
       const content = `หากท่านโอนเงินผ่าน ทรูมั่นนี่วอลเล็ทกรุณาโอนเงินมากกว่าหรือเท่ากับ ${fee} บาท\n\n(แต่หากท่านโอนผ่านช่องทางอื่นเช่น ธนาคาร สแกน QR Prompt pay ผ่านทรูมั่นนี่วอลเล็ท / ธนาคาร ท่านสามารถชำระเงินจำนวน ${amount} บาทได้เลยไม่ต้องชำระค่าธรรมเนียม)\n\n<:incorrectnonotnotcheck:916913350041026610> ไม่รับซองของขวัญ Aungpao\n<a:bc7:855859841951465492>  ไม่มีนโยบายการคืนเงินกรุณาตรวจสอบก่อนการชำระเงิน`;
       const exampleContainer = new ContainerBuilder()

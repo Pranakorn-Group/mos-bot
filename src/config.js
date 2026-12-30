@@ -79,7 +79,10 @@ const P5_DEFAULTS = {
   resellerRatesChannelId: "997111133376888903",
   resellerGuideChannelId: "1042024000638947374",
   ticketChannelId: "997090825655820358",
-  selunaShopUrl: "https://p5shop.seluna.cloud"
+  selunaShopUrl: "https://p5shop.seluna.cloud",
+  // Legacy PromptPay receiver used by /pay and /qrpay until an admin sets `promptpay_id`
+  // with /slip-setup. Kept only here; remove it once the setting is saved in production.
+  promptpayId: "1102200281061"
 };
 
 function loadResellerConfig() {
@@ -99,8 +102,34 @@ function loadResellerConfig() {
   };
 }
 
+// DISCORD_TOKEN may hold "shopToken,supportToken". One token runs only the shop bot, as before.
+function parseTokens(value) {
+  return String(value || "")
+    .split(",")
+    .map((token) => token.trim())
+    .filter(Boolean);
+}
+
+// Slip key: env var when the stack passes it, else a file on the data volume (never in the repo).
+function readSlipKey(databasePath) {
+  const fromEnv = process.env.PRANAKORN_SLIP_APP_KEY?.trim();
+  if (fromEnv) return fromEnv;
+  const file = process.env.PRANAKORN_SLIP_KEY_FILE?.trim() || path.join(path.dirname(path.resolve(databasePath)), "pranakorn-slip.key");
+  try {
+    return fs.readFileSync(file, "utf8").trim() || null;
+  } catch {
+    return null;
+  }
+}
+
 function loadConfig() {
   loadDotEnv();
+
+  const discordTokens = parseTokens(requireEnv("DISCORD_TOKEN"));
+  if (!discordTokens.length) {
+    throw new Error("Missing required environment variable: DISCORD_TOKEN");
+  }
+  const databasePath = process.env.DATABASE_PATH || path.resolve(process.cwd(), "data", "bot.sqlite");
 
   const selunaShopUrl = (process.env.SELUNA_SHOP_URL || P5_DEFAULTS.selunaShopUrl).replace(/\/+$/, "");
 
@@ -115,10 +144,17 @@ function loadConfig() {
       channelId: optionalId(process.env.ORDER_ALERT_CHANNEL_ID, null),
       mention: process.env.ORDER_ALERT_MENTION || ""
     },
-    discordToken: requireEnv("DISCORD_TOKEN"),
+    discordToken: discordTokens[0],
+    discordTokens,
+    slip: {
+      apiUrl: (process.env.PRANAKORN_SLIP_API_URL || "https://mint.pranakorn.co.th").replace(/\/+$/, ""),
+      backupUrl: (process.env.PRANAKORN_SLIP_BACKUP_URL || "https://mint2.pranakorn.co.th").replace(/\/+$/, ""),
+      // Read on each check so a key file added later works without a restart.
+      appKey: () => readSlipKey(databasePath)
+    },
     ownerId: requireEnv("OWNER_ID"),
     defaultPrefix: process.env.DEFAULT_PREFIX || ".",
-    databasePath: process.env.DATABASE_PATH || path.resolve(process.cwd(), "data", "bot.sqlite"),
+    databasePath,
     nodeEnv: process.env.NODE_ENV || "development",
     syncCommandsOnStartup: parseBoolean(process.env.SYNC_COMMANDS_ON_STARTUP, true),
     guildId: process.env.DISCORD_GUILD_ID || null,
@@ -132,5 +168,7 @@ function loadConfig() {
 }
 
 module.exports = {
-  loadConfig
+  P5_DEFAULTS,
+  loadConfig,
+  parseTokens
 };

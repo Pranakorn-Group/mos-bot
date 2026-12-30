@@ -1,6 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { DatabaseSync } = require("node:sqlite");
+const { ShopData } = require("./shop-data");
 
 class PrefixStore {
   constructor(filename, defaultPrefix) {
@@ -54,6 +55,8 @@ class PrefixStore {
         updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
       )
     `);
+
+    this.data = new ShopData(this.db);
 
     this.selectStatement = this.db.prepare(
       "SELECT prefix FROM guild_prefixes WHERE guild_id = ?"

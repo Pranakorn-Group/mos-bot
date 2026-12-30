@@ -1,3 +1,4 @@
+const path = require("node:path");
 const {
   ActivityType,
   Client,
@@ -11,6 +12,8 @@ const { executeCommand } = require("./commands/execute");
 const { syncCommands } = require("./sync-commands");
 const reseller = require("./features/reseller");
 const orderAlert = require("./features/order-alert");
+const { createSlipChecker, createSlipHandler } = require("./features/slips/check");
+const { createVerifier } = require("./features/slips/pranakorn");
 
 function createPrefixContext({ message, args, config, store, client }) {
   return {
@@ -43,10 +46,26 @@ function createSlashContext({ interaction, config, store, client }) {
   };
 }
 
-function createBot() {
-  const config = loadConfig();
-  const store = new PrefixStore(config.databasePath, config.defaultPrefix);
-  const registry = createRegistry();
+/**
+ * The shop bot (first token): every command and feature it had before, plus the slip check,
+ * which stays silent until an admin switches it on.
+ */
+function createShopBot({
+  config = loadConfig(),
+  store = new PrefixStore(config.databasePath, config.defaultPrefix),
+  token = config.discordToken,
+  ClientClass = Client,
+  verify = createVerifier(config.slip || {})
+} = {}) {
+  // Original commands plus the new slip/total admin commands (kept in their own folder).
+  const registry = createRegistry([
+    path.join(__dirname, "commands"),
+    path.join(__dirname, "shop-commands")
+  ]);
+  const slipHandler = createSlipHandler({
+    store,
+    checker: createSlipChecker({ store, verify })
+  });
   const intents = [
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMessages
@@ -56,7 +75,7 @@ function createBot() {
     intents.push(GatewayIntentBits.MessageContent);
   }
 
-  const client = new Client({
+  const client = new ClientClass({
     intents
   });
 
@@ -66,10 +85,15 @@ function createBot() {
     readyClient.user.setActivity("P5 Shop", { type: ActivityType.Watching });
 
     if (config.syncCommandsOnStartup) {
-      const result = await syncCommands({ client: readyClient, config, registry });
-      console.log(
-        `Synchronized ${result.count} slash commands (${result.scope}).`
-      );
+      try {
+        const result = await syncCommands({ client: readyClient, config, registry, token });
+        console.log(
+          `Synchronized ${result.count} slash commands (${result.scope}).`
+        );
+      } catch (error) {
+        // Logged, not thrown: a failed sync must not take the other bot down.
+        console.error("Slash command sync failed (shop bot):", error.message);
+      }
     }
   });
 
@@ -84,6 +108,13 @@ function createBot() {
     }
 
     if (message.author.bot || !message.guild) {
+      return;
+    }
+
+    if (await slipHandler(message).catch((error) => {
+      console.error("Slip handler failed:", error);
+      return false;
+    })) {
       return;
     }
 
@@ -143,19 +174,27 @@ function createBot() {
   });
 
   return {
+    name: "shop",
     client,
     config,
     store,
     registry,
     start() {
-      return client.login(config.discordToken);
+      return client.login(token);
     },
     syncCommands() {
-      return syncCommands({ client, config, registry });
+      return syncCommands({ client, config, registry, token });
     }
   };
 }
 
+// Kept for scripts/sync-commands.js and older callers: the shop bot alone.
+function createBot(options) {
+  return createShopBot(options);
+}
+
 module.exports = {
-  createBot
+  createBot,
+  createContexts: { createPrefixContext, createSlashContext },
+  createShopBot
 };

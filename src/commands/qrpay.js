@@ -1,5 +1,7 @@
 const { ContainerBuilder, MessageFlags } = require("discord.js");
 const { createTextCommand, parseAmount } = require("./helpers");
+const { promptPayQrUrl } = require("../features/promptpay");
+const { rememberOpenAmount } = require("../features/slips/open-amount");
 
 module.exports = createTextCommand({
     name: "qrpay",
@@ -16,9 +18,10 @@ module.exports = createTextCommand({
     ],
     async execute(context) {
       const amount = parseAmount(context, "amount", 0, "Please provide an amount.");
+      rememberOpenAmount(context, amount);
       const exampleContainer = new ContainerBuilder()
         .setAccentColor(0x0099ff)
-        .addMediaGalleryComponents((gallery) => gallery.addItems({ media: { url: `https://promptpay.io/1102200281061/${amount}` } }))
+        .addMediaGalleryComponents((gallery) => gallery.addItems({ media: { url: promptPayQrUrl(context.store, amount) } }))
         .addTextDisplayComponents((textDisplay) => textDisplay.setContent(`แสกน QR PromptPay เพื่อชำระเงินจำนวน **${amount}** บาท`))
         .addSeparatorComponents((separator) => separator.setDivider(true));
       // const imageUrl = context.commandImage?.url;

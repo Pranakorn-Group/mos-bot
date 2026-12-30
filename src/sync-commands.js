@@ -1,7 +1,7 @@
 const { REST, Routes } = require("discord.js");
 
-async function syncCommands({ client, config, registry }) {
-  const rest = new REST({ version: "10" }).setToken(config.discordToken);
+async function syncCommands({ client, config, registry, token = config.discordToken }) {
+  const rest = new REST({ version: "10" }).setToken(token);
   const body = registry.all.map((command) => command.slashData.toJSON());
 
   if (config.guildId) {

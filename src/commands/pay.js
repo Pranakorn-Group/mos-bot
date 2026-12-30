@@ -12,9 +12,12 @@ const {
   parseAmount,
 } = require("./helpers");
 
+const { promptPayQrUrl } = require("../features/promptpay");
+const { rememberOpenAmount } = require("../features/slips/open-amount");
+
 const HANDLER_KEY = Symbol.for("mos-bot.pay-button");
 
-function registerButtonHandler(client) {
+function registerButtonHandler(client, store) {
   if (client[HANDLER_KEY]) return;
 
   client[HANDLER_KEY] = true;
@@ -55,7 +58,7 @@ function registerButtonHandler(client) {
       .addMediaGalleryComponents((gallery) =>
         gallery.addItems({
           media: {
-            url: `https://promptpay.io/1102200281061/${amount}`,
+            url: promptPayQrUrl(store, amount),
           },
         })
       );
@@ -105,7 +108,8 @@ module.exports = createTextCommand({
     }
 
     // ลงทะเบียน Button Handler โดยไม่ต้องแก้ bot.js
-    registerButtonHandler(client);
+    registerButtonHandler(client, context.store);
+    rememberOpenAmount(context, amount);
 
     const fee = (amount * 1.02).toFixed(2);
 
