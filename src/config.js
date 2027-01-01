@@ -110,6 +110,18 @@ function parseTokens(value) {
     .filter(Boolean);
 }
 
+// Shop token: DISCORD_TOKEN_1, else DISCORD_TOKEN (first part). Support token: DISCORD_TOKEN_2,
+// else the second part of "shopToken,supportToken". No support token runs the shop bot only.
+function readTokens() {
+  const combined = parseTokens(process.env.DISCORD_TOKEN);
+  const shop = process.env.DISCORD_TOKEN_1?.trim() || combined[0];
+  const support = process.env.DISCORD_TOKEN_2?.trim() || combined[1];
+  if (!shop) {
+    throw new Error("Missing required environment variable: DISCORD_TOKEN (or DISCORD_TOKEN_1)");
+  }
+  return support ? [shop, support] : [shop];
+}
+
 // Slip key: env var when the stack passes it, else a file on the data volume (never in the repo).
 function readSlipKey(databasePath) {
   const fromEnv = process.env.PRANAKORN_SLIP_APP_KEY?.trim();
@@ -125,10 +137,7 @@ function readSlipKey(databasePath) {
 function loadConfig() {
   loadDotEnv();
 
-  const discordTokens = parseTokens(requireEnv("DISCORD_TOKEN"));
-  if (!discordTokens.length) {
-    throw new Error("Missing required environment variable: DISCORD_TOKEN");
-  }
+  const discordTokens = readTokens();
   const databasePath = process.env.DATABASE_PATH || path.resolve(process.cwd(), "data", "bot.sqlite");
 
   const selunaShopUrl = (process.env.SELUNA_SHOP_URL || P5_DEFAULTS.selunaShopUrl).replace(/\/+$/, "");

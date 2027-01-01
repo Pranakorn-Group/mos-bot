@@ -89,3 +89,25 @@ test("DISCORD_TOKEN accepts one token or a comma pair", () => {
   assert.deepEqual(both.discordTokens, ["first", "second"]);
   assert.equal(both.discordToken, "first");
 });
+
+test("DISCORD_TOKEN_1 and DISCORD_TOKEN_2 work as separate variables", () => {
+  process.env.OWNER_ID = "123";
+  delete require.cache[require.resolve("../src/config")];
+  const { loadConfig } = require("../src/config");
+  try {
+    process.env.DISCORD_TOKEN = "shopA";
+    process.env.DISCORD_TOKEN_2 = " supportB ";
+    assert.deepEqual(loadConfig().discordTokens, ["shopA", "supportB"]);
+    delete process.env.DISCORD_TOKEN;
+    process.env.DISCORD_TOKEN_1 = "shopC";
+    assert.deepEqual(loadConfig().discordTokens, ["shopC", "supportB"]);
+    process.env.DISCORD_TOKEN_2 = "";
+    assert.deepEqual(loadConfig().discordTokens, ["shopC"]);
+    delete process.env.DISCORD_TOKEN_1;
+    assert.throws(() => loadConfig(), /DISCORD_TOKEN/);
+  } finally {
+    delete process.env.DISCORD_TOKEN_1;
+    delete process.env.DISCORD_TOKEN_2;
+    process.env.DISCORD_TOKEN = "only";
+  }
+});

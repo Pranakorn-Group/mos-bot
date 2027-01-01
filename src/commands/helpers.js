@@ -17,6 +17,8 @@ function sanitizeEvalOutput(text, config) {
     ...(config.discordTokens || []),
     config.discordToken,
     process.env.DISCORD_TOKEN,
+    process.env.DISCORD_TOKEN_1,
+    process.env.DISCORD_TOKEN_2,
     slipKey,
     process.env.PRANAKORN_SLIP_APP_KEY
   ].filter(Boolean);

@@ -6,8 +6,8 @@ const { createSupportBot } = require("./support/bot");
 
 /**
  * One process, one SQLite file, up to two bots:
- *   DISCORD_TOKEN="shopToken"               -> shop bot only (same as before)
- *   DISCORD_TOKEN="shopToken,supportToken"  -> shop bot + P5 SHOP Support bot
+ *   DISCORD_TOKEN (or DISCORD_TOKEN_1) only    -> shop bot only (same as before)
+ *   plus DISCORD_TOKEN_2, or "shop,support"  -> shop bot + P5 SHOP Support bot
  */
 function createBots({ config = loadConfig(), store, ClientClass = Client, verify } = {}) {
   const sharedStore = store || new PrefixStore(config.databasePath, config.defaultPrefix);

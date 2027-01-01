@@ -33,7 +33,8 @@ Useful scripts:
 
 ## Two bots in one deployment
 
-`DISCORD_TOKEN` takes one token (shop bot only, same as before) or `shopToken,supportToken`.
+`DISCORD_TOKEN` is the shop bot and `DISCORD_TOKEN_2` the support bot (unset = shop bot only, same as before).
+`DISCORD_TOKEN_1` may replace `DISCORD_TOKEN`, and `DISCORD_TOKEN=shopToken,supportToken` also works.
 Both bots share the SQLite file. If one cannot log in, the other keeps running.
 
 - Shop bot: all existing commands, reseller and order alert, plus the slip check in ticket
@@ -54,7 +55,9 @@ file `pranakorn-slip.key` next to the database.
 
 ## Environment variables
 
-- `DISCORD_TOKEN`: required bot token
+- `DISCORD_TOKEN`: required shop bot token (or `DISCORD_TOKEN_1`)
+- `DISCORD_TOKEN_2`: optional P5 SHOP Support bot token
+- `PRANAKORN_SLIP_APP_KEY`: optional slip check key
 - `OWNER_ID`: required Discord user ID for owner-only commands
 - `DEFAULT_PREFIX`: fallback prefix for message commands, default `.`
 - `DATABASE_PATH`: SQLite database path, default `./data/bot.sqlite`
