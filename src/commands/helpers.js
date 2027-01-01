@@ -12,7 +12,16 @@ const permissionErrors = {
 
 function sanitizeEvalOutput(text, config) {
   let output = String(text);
-  const secrets = [config.discordToken, process.env.DISCORD_TOKEN].filter(Boolean);
+  const slipKey = typeof config.slip?.appKey === "function" ? config.slip.appKey() : null;
+  const secrets = [
+    ...(config.discordTokens || []),
+    config.discordToken,
+    process.env.DISCORD_TOKEN,
+    process.env.DISCORD_TOKEN_1,
+    process.env.DISCORD_TOKEN_2,
+    slipKey,
+    process.env.PRANAKORN_SLIP_APP_KEY
+  ].filter(Boolean);
 
   for (const secret of secrets) {
     output = output.replaceAll(secret, "[REDACTED_TOKEN]");
@@ -29,6 +38,22 @@ function formatCodeBlock(label, value) {
 function addOption(builder, option) {
   if (option.type === "attachment") {
     return builder.addAttachmentOption((input) =>
+      input
+        .setName(option.name)
+        .setDescription(option.description)
+        .setRequired(Boolean(option.required))
+    );
+  }
+
+  const simple = {
+    user: "addUserOption",
+    channel: "addChannelOption",
+    role: "addRoleOption",
+    integer: "addIntegerOption",
+    boolean: "addBooleanOption"
+  }[option.type];
+  if (simple) {
+    return builder[simple]((input) =>
       input
         .setName(option.name)
         .setDescription(option.description)
@@ -67,6 +92,10 @@ function buildSlashData(command) {
   const builder = new SlashCommandBuilder()
     .setName(command.name)
     .setDescription(command.description);
+  if (command.adminOnly) {
+    // Hidden from members in the command list; the bot still checks isAdmin on every run.
+    builder.setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild);
+  }
 
   for (const option of command.options || []) {
     addOption(builder, option);
@@ -99,7 +128,7 @@ function createTextCommand(definition) {
     ...definition,
     aliases: definition.aliases || [],
     options: definition.options || [],
-    slashData: buildSlashData(definition)
+    slashData: definition.slashData || buildSlashData(definition)
   };
 }
 
@@ -172,6 +201,7 @@ module.exports = {
   isAdmin,
 
   formatEvalValue,
+  isOwner,
   hasPermission,
   parseAmount,
   parseText,

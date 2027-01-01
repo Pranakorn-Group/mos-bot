@@ -31,9 +31,33 @@ Useful scripts:
 - `npm test` for unit tests
 - `npm run sync:commands` to force command registration
 
+## Two bots in one deployment
+
+`DISCORD_TOKEN` is the shop bot and `DISCORD_TOKEN_2` the support bot (unset = shop bot only, same as before).
+`DISCORD_TOKEN_1` may replace `DISCORD_TOKEN`, and `DISCORD_TOKEN=shopToken,supportToken` also works.
+Both bots share the SQLite file. If one cannot log in, the other keeps running.
+
+- Shop bot: all existing commands, reseller and order alert, plus the slip check in ticket
+  channels and the accumulated total (`/ยอดสะสม`, `/spend-admin`, `/slip-setup`).
+- Support bot: tickets, level-up, join/leave and a member role button (`/role-panel`).
+
+Slip claims: a slip the provider never checked (no key, bad key, IP not allowed, no credit,
+4xx, 5xx, network) is released and can be checked again. A billed answer without a verdict
+(timeout, bank down, not found yet) and a check left pending for more than 2 minutes wait for
+an admin, who gets one retry button. A slip reference is counted once, whatever happens.
+
+All member-facing texts are in `src/messages.js`. Blanks the owner fills later are set with
+`/support-setup`; a line whose blank is empty is not shown.
+
+Every new feature has a switch (`/feature`) stored in SQLite and starts OFF, so a deploy alone
+changes nothing in the server. The slip key is read from `PRANAKORN_SLIP_APP_KEY` or from the
+file `pranakorn-slip.key` next to the database.
+
 ## Environment variables
 
-- `DISCORD_TOKEN`: required bot token
+- `DISCORD_TOKEN`: required shop bot token (or `DISCORD_TOKEN_1`)
+- `DISCORD_TOKEN_2`: optional P5 SHOP Support bot token
+- `PRANAKORN_SLIP_APP_KEY`: optional slip check key
 - `OWNER_ID`: required Discord user ID for owner-only commands
 - `DEFAULT_PREFIX`: fallback prefix for message commands, default `.`
 - `DATABASE_PATH`: SQLite database path, default `./data/bot.sqlite`

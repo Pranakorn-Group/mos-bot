@@ -4,6 +4,8 @@ services:
     restart: unless-stopped
     environment:
       DISCORD_TOKEN: ${DISCORD_TOKEN:?DISCORD_TOKEN is required}
+      DISCORD_TOKEN_2: ${DISCORD_TOKEN_2:-}
+      PRANAKORN_SLIP_APP_KEY: ${PRANAKORN_SLIP_APP_KEY:-}
       OWNER_ID: ${OWNER_ID:?OWNER_ID is required}
       DEFAULT_PREFIX: ${DEFAULT_PREFIX:-.}
       DATABASE_PATH: ${DATABASE_PATH:-/data/bot.sqlite}
