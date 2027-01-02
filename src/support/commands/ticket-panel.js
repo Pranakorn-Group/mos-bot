@@ -8,7 +8,7 @@ const BANNER_MAX_BYTES = 10 * 1024 * 1024;
 module.exports = createTextCommand({
   name: "ticket-panel",
   imageKey: "support-ticket-panel",
-  description: "ส่งแบนเนอร์ (ถ้าแนบ) กฎสั้นๆ และแผงเปิด ticket 4 ปุ่มในห้องนี้ (แอดมิน)",
+  description: "ส่งแบนเนอร์ (ถ้าแนบ) กฎสั้นๆ และแผงปุ่ม ticket กับลิงก์เช่าเว็บในห้องนี้ (แอดมิน)",
   permission: "admin",
   adminOnly: true,
   options: [
@@ -29,7 +29,7 @@ module.exports = createTextCommand({
     if (readOption(context, "rules") !== false && rules) {
       await channel.send({ content: rules, allowedMentions: { parse: [] } });
     }
-    await channel.send(panelPayload());
+    await channel.send(panelPayload(context.config));
     await respondInteraction(context.interaction, "ส่งแผง ticket แล้ว", true);
   }
 });

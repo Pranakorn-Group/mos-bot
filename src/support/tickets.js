@@ -8,6 +8,7 @@ const {
   MessageFlags,
   PermissionFlagsBits
 } = require("discord.js");
+const { loadLinks } = require("../config");
 const { BUTTON, TEXT, ownerVars, render } = require("../messages");
 
 const TYPES = {
@@ -17,6 +18,8 @@ const TYPES = {
   // Web-rental rooms stay with the customer's website: only an admin can close them.
   web: { ...BUTTON.web, slug: "เช่าเว็บ", permanent: true }
 };
+// Panel buttons that open a ticket. Web rental is a link button now (see panelPayload).
+const PANEL_TYPES = ["order", "issue", "graphic"];
 const DEFAULT_ADMIN_ROLES = ["870581056426901526"];
 const PREFIX = "p5t:";
 const MAX_TRANSCRIPT_MESSAGES = 2000;
@@ -55,15 +58,23 @@ const ephemeral = (interaction, content) => {
   return interaction.deferred || interaction.replied ? interaction.editReply(payload) : interaction.reply(payload);
 };
 
-function panelPayload() {
+/** Links from config, else the P5 defaults (tests and old callers pass nothing). */
+const linksOf = (config) => config?.links || loadLinks();
+
+/**
+ * Order, issue and graphic open a ticket; "เช่าเว็บ" opens the web-rental site.
+ * `p5t:open:web` is still handled, so panels posted before this change keep working.
+ */
+function panelPayload(config) {
   const row = new ActionRowBuilder().addComponents(
-    ...Object.entries(TYPES).map(([type, t]) =>
+    ...PANEL_TYPES.map((type) =>
       new ButtonBuilder()
         .setCustomId(ID.open(type))
-        .setLabel(t.label)
-        .setEmoji(t.emoji)
-        .setStyle(t.primary ? ButtonStyle.Primary : ButtonStyle.Secondary)
-    )
+        .setLabel(TYPES[type].label)
+        .setEmoji(TYPES[type].emoji)
+        .setStyle(TYPES[type].primary ? ButtonStyle.Primary : ButtonStyle.Secondary)
+    ),
+    new ButtonBuilder().setURL(linksOf(config).webRentalUrl).setLabel(TYPES.web.label).setEmoji(TYPES.web.emoji).setStyle(ButtonStyle.Link)
   );
   return {
     content: `## ${TEXT.panelTitle}\n${render(TEXT.panelBody)}`,

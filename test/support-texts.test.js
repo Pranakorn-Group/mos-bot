@@ -66,7 +66,7 @@ test("panel and greetings use the final wording", () => {
   assert.deepEqual(buttons.map((b) => b.label), ["สั่งซื้อ", "แจ้งปัญหา/เคลม", "กราฟฟิก", "เช่าเว็บ"]);
   assert.equal(buttons[0].style, ButtonStyle.Primary);
   assert.equal(buttons[1].emoji.name, "🔧");
-  assert.ok(buttons.slice(1).every((b) => b.style === ButtonStyle.Secondary));
+  assert.ok(buttons.slice(1, 3).every((b) => b.style === ButtonStyle.Secondary));
 
   const hello = tickets.greeting({ user_id: CUSTOMER, type: "order" }, ["300000000000000003"]);
   assert.match(hello, new RegExp(`^สวัสดีครับคุณ <@${CUSTOMER}> ร้าน P5 SHOP`));
@@ -75,6 +75,20 @@ test("panel and greetings use the final wording", () => {
   const member = { id: CUSTOMER, user: { username: "fake_user" }, guild: { memberCount: 1234 } };
   assert.equal(leaveText(member), "ลาก่อนคุณ fake_user ไว้แวะมาใหม่นะครับ");
   assert.doesNotMatch(joinText(member), /รับยศ/, "role room link is left out until set");
+});
+
+test("panel: order, issue and graphic open tickets; web rental is a link to the config URL", () => {
+  const config = { links: { shopUrl: "https://shop.example.test", topupUrl: "https://shop.example.test/topup", webRentalUrl: "https://rent.example.test" } };
+  const buttons = tickets.panelPayload(config).components[0].components.map((b) => b.toJSON());
+  assert.deepEqual(buttons.slice(0, 3).map((b) => b.custom_id), ["p5t:open:order", "p5t:open:issue", "p5t:open:graphic"]);
+  const web = buttons[3];
+  assert.equal(web.style, ButtonStyle.Link);
+  assert.equal(web.url, "https://rent.example.test");
+  assert.equal(web.custom_id, undefined);
+  // Without config the default site is used.
+  assert.equal(tickets.panelPayload().components[0].components[3].toJSON().url, "https://seluna.cloud");
+  // Old panels still carry p5t:open:web, so the type stays known.
+  assert.ok(tickets.TYPES.web);
 });
 
 function ticketButton(store, { customId, channelId, userId }) {
