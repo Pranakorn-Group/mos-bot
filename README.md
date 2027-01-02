@@ -70,6 +70,9 @@ file `pranakorn-slip.key` next to the database.
 - `R2_SECRET_ACCESS_KEY`: R2 S3-compatible secret access key
 - `R2_BUCKET_NAME`: target R2 bucket
 - `R2_PUBLIC_URL`: public base URL for the bucket; must serve objects directly
+- `SHOP_WEB_URL`: shop site for ticket link buttons, default `https://p5shop.in.th`
+- `SHOP_TOPUP_URL`: top-up page for the "เติมเงิน" button, default `SHOP_WEB_URL` + `/topup`
+- `SELUNA_WEB_RENTAL_URL`: page the "เช่าเว็บ" panel button opens, default `https://seluna.cloud`
 
 ## Docker
 

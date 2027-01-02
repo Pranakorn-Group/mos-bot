@@ -80,10 +80,36 @@ const P5_DEFAULTS = {
   resellerGuideChannelId: "1042024000638947374",
   ticketChannelId: "997090825655820358",
   selunaShopUrl: "https://p5shop.seluna.cloud",
+  // Public links shown on ticket buttons.
+  shopWebUrl: "https://p5shop.in.th",
+  shopTopupPath: "/topup",
+  webRentalUrl: "https://seluna.cloud",
   // Legacy PromptPay receiver used by /pay and /qrpay until an admin sets `promptpay_id`
   // with /slip-setup. Kept only here; remove it once the setting is saved in production.
   promptpayId: "1102200281061"
 };
+
+/** An http(s) URL without a trailing slash, else the default (Discord rejects bad link buttons). */
+function optionalUrl(value, defaultValue) {
+  const trimmed = String(value ?? "").trim();
+  if (!trimmed) return defaultValue;
+  try {
+    const url = new URL(trimmed);
+    return ["http:", "https:"].includes(url.protocol) ? trimmed.replace(/\/+$/, "") : defaultValue;
+  } catch {
+    return defaultValue;
+  }
+}
+
+/** Links for ticket buttons. Every one has a default, so none of these env vars is required. */
+function loadLinks() {
+  const shopUrl = optionalUrl(process.env.SHOP_WEB_URL, P5_DEFAULTS.shopWebUrl);
+  return {
+    shopUrl,
+    topupUrl: optionalUrl(process.env.SHOP_TOPUP_URL, `${shopUrl}${P5_DEFAULTS.shopTopupPath}`),
+    webRentalUrl: optionalUrl(process.env.SELUNA_WEB_RENTAL_URL, P5_DEFAULTS.webRentalUrl)
+  };
+}
 
 function loadResellerConfig() {
   const roleIds = parseIdList(process.env.RESELLER_ROLE_IDS, P5_DEFAULTS.resellerRoleIds);
@@ -144,6 +170,7 @@ function loadConfig() {
 
   return {
     reseller: loadResellerConfig(),
+    links: loadLinks(),
     seluna: {
       shopUrl: selunaShopUrl,
       resellerClientId: process.env.SELUNA_RESELLER_CLIENT_ID || null,
@@ -179,5 +206,6 @@ function loadConfig() {
 module.exports = {
   P5_DEFAULTS,
   loadConfig,
+  loadLinks,
   parseTokens
 };
