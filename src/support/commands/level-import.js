@@ -1,3 +1,4 @@
+const { MessageFlags } = require("discord.js");
 const { createTextCommand, readOption } = require("../../commands/helpers");
 const { respondInteraction } = require("../../utils/respond");
 const { xpForLevel } = require("../levels");
@@ -29,6 +30,11 @@ module.exports = createTextCommand({
   adminOnly: true,
   options: [{ name: "file", description: "CSV: discord_id,level,xp_ในเลเวล", type: "attachment", required: true }],
   async execute(context) {
+    // A big CSV takes longer than Discord's 3 seconds, so answer "thinking" first;
+    // respondInteraction then fills in that reply.
+    if (context.type === "slash" && !context.interaction.deferred && !context.interaction.replied) {
+      await context.interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    }
     const file = readOption(context, "file");
     if (!file?.url || file.size > 512 * 1024) throw new Error("แนบไฟล์ CSV ขนาดไม่เกิน 512 KB");
     const res = await fetch(file.url, { signal: AbortSignal.timeout(15_000) });
