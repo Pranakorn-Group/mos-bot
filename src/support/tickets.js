@@ -5,22 +5,26 @@ const {
   ButtonBuilder,
   ButtonStyle,
   ChannelType,
+  EmbedBuilder,
   MessageFlags,
-  PermissionFlagsBits
+  PermissionFlagsBits,
+  StringSelectMenuBuilder
 } = require("discord.js");
 const { loadLinks } = require("../config");
-const { BUTTON, TEXT, ownerVars, render } = require("../messages");
+const { BUTTON, COLOR, EMOJI, TEXT, ownerVars, render } = require("../messages");
 const picker = require("./product-picker");
 
 const TYPES = {
+  ask: { ...BUTTON.ask, slug: "สอบถาม" },
   order: { ...BUTTON.order, slug: "สั่งซื้อ" },
   issue: { ...BUTTON.issue, slug: "เคลม" },
   graphic: { ...BUTTON.graphic, slug: "กราฟฟิก" },
   // Web-rental rooms stay with the customer's website: only an admin can close them.
   web: { ...BUTTON.web, slug: "เช่าเว็บ", permanent: true }
 };
-// Panel buttons that open a ticket. Web rental is a link button now (see panelPayload).
-const PANEL_TYPES = ["order", "issue", "graphic"];
+// Topics in the "ติดต่อแอดมิน" menu, in this order. "web" links to the rental site.
+// Graphic is no longer offered, but old panels with its button still open a room.
+const TOPICS = ["ask", "order", "issue", "web"];
 const DEFAULT_ADMIN_ROLES = ["870581056426901526"];
 const PREFIX = "p5t:";
 const MAX_TRANSCRIPT_MESSAGES = 2000;
@@ -28,6 +32,8 @@ const CALL_ADMIN_COOLDOWN_MS = 10 * 60 * 1000;
 
 const ID = {
   open: (type) => `${PREFIX}open:${type}`,
+  contact: `${PREFIX}contact`,
+  topic: `${PREFIX}topic`,
   claim: `${PREFIX}claim`,
   callAdmin: `${PREFIX}call-admin`,
   close: `${PREFIX}close`,
@@ -56,51 +62,85 @@ function isSupportAdmin(member, store) {
   return [...roles].some((id) => member.roles?.cache?.has(id));
 }
 
-const ephemeral = (interaction, content) => {
-  const payload = { content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } };
-  return interaction.deferred || interaction.replied ? interaction.editReply(payload) : interaction.reply(payload);
+/** An ephemeral embed; edits the deferred reply (or the menu message) when there is one. */
+const ephemeral = (interaction, text) => {
+  const payload = picker.notice(text);
+  return interaction.deferred || interaction.replied ? interaction.editReply(payload) : interaction.reply({ ...payload, flags: MessageFlags.Ephemeral });
+};
+
+const embed = (description, title) => {
+  const e = new EmbedBuilder().setColor(COLOR);
+  if (title) e.setTitle(title);
+  if (description) e.setDescription(String(description).slice(0, 4096));
+  return e;
 };
 
 /** Links from config, else the P5 defaults (tests and old callers pass nothing). */
 const linksOf = (config) => config?.links || loadLinks();
 
+const button = (id, { label, emoji }, style = ButtonStyle.Secondary) =>
+  new ButtonBuilder().setCustomId(id).setLabel(label).setEmoji(emoji).setStyle(style);
+
 /**
- * Order, issue and graphic open a ticket; "เช่าเว็บ" opens the web-rental site.
- * `p5t:open:web` is still handled, so panels posted before this change keep working.
+ * The panel: one embed and one "ติดต่อแอดมิน" button, which opens the topic menu.
+ * `p5t:open:<type>` from older panels is still handled.
  */
-function panelPayload(config) {
-  const row = new ActionRowBuilder().addComponents(
-    ...PANEL_TYPES.map((type) =>
-      new ButtonBuilder()
-        .setCustomId(ID.open(type))
-        .setLabel(TYPES[type].label)
-        .setEmoji(TYPES[type].emoji)
-        .setStyle(TYPES[type].primary ? ButtonStyle.Primary : ButtonStyle.Secondary)
-    ),
-    new ButtonBuilder().setURL(linksOf(config).webRentalUrl).setLabel(TYPES.web.label).setEmoji(TYPES.web.emoji).setStyle(ButtonStyle.Link)
-  );
+function panelPayload() {
   return {
-    content: `## ${TEXT.panelTitle}\n${render(TEXT.panelBody)}`,
-    components: [row],
+    embeds: [embed(render(TEXT.panelBody), TEXT.panelTitle)],
+    components: [new ActionRowBuilder().addComponents(button(ID.contact, BUTTON.contact, ButtonStyle.Primary))],
     allowedMentions: { parse: [] }
   };
 }
 
-/** Short rules posted under the banner, before the panel. Lines with unfilled blanks are left out. */
-const rulesText = (store) => render(TEXT.rules, ownerVars(store));
+/** The topic menu shown (only to the presser) after "ติดต่อแอดมิน". */
+function topicPayload() {
+  const menu = new StringSelectMenuBuilder()
+    .setCustomId(ID.topic)
+    .setPlaceholder(TEXT.topicPlaceholder)
+    .addOptions(TOPICS.map((type) => ({ label: TEXT.topic[type].label, description: TEXT.topic[type].description, value: type, emoji: TYPES[type].emoji })));
+  return {
+    embeds: [embed(render(TEXT.topicBody), TEXT.topicTitle)],
+    components: [new ActionRowBuilder().addComponents(menu)],
+    allowedMentions: { parse: [] }
+  };
+}
+
+/** "เช่าเว็บ": a link to the rental site (Seluna). */
+function webPayload(config) {
+  const url = linksOf(config).webRentalUrl;
+  return {
+    content: "",
+    embeds: [embed(`${EMOJI.web} ${render(TEXT.webBody, { web_url: url })}`, TEXT.webTitle)],
+    components: [
+      new ActionRowBuilder().addComponents(new ButtonBuilder().setURL(url).setLabel(BUTTON.web.label).setEmoji(BUTTON.web.emoji).setStyle(ButtonStyle.Link))
+    ],
+    allowedMentions: { parse: [] }
+  };
+}
+
+/** Short rules as an embed, posted under the banner before the panel. Lines with unfilled blanks are left out; null when none is left. */
+function rulesPayload(store) {
+  const lines = render(TEXT.rules, ownerVars(store)).split("\n").filter(Boolean);
+  if (!lines.length) return null;
+  return {
+    embeds: [embed(lines.map((line) => `${EMOJI.rule} ${line}`).join("\n"), TEXT.rulesTitle)],
+    allowedMentions: { parse: [] }
+  };
+}
 
 const openButtons = (type) => {
   const close = TYPES[type]?.permanent ? BUTTON.closeAdmin : BUTTON.close;
   return new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId(ID.claim).setLabel(BUTTON.claim.label).setEmoji(BUTTON.claim.emoji).setStyle(ButtonStyle.Primary),
-    new ButtonBuilder().setCustomId(ID.callAdmin).setLabel(BUTTON.callAdmin.label).setEmoji(BUTTON.callAdmin.emoji).setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId(ID.close).setLabel(close.label).setEmoji(close.emoji).setStyle(ButtonStyle.Secondary)
+    button(ID.claim, BUTTON.claim, ButtonStyle.Primary),
+    button(ID.callAdmin, BUTTON.callAdmin),
+    button(ID.close, close)
   );
 };
 
 /**
- * Web shortcuts under an order greeting: top-up and shop links, plus "เลือกสินค้า" when the
- * reseller API key is set. A later "my web account" button (once the storefront can link a
+ * Web shortcuts under an order greeting: top-up and shop links, plus "เลือกสินค้า" (the
+ * product menu) when the store URL is set. A later "my web account" button (once the storefront can link a
  * Discord user) belongs in this row too.
  */
 function shopRow(config) {
@@ -110,13 +150,7 @@ function shopRow(config) {
     new ButtonBuilder().setURL(links.shopUrl).setLabel(BUTTON.shopWeb.label).setEmoji(BUTTON.shopWeb.emoji).setStyle(ButtonStyle.Link)
   );
   if (picker.pickerAvailable(config)) {
-    row.addComponents(
-      new ButtonBuilder()
-        .setCustomId(picker.PICK_ID.button)
-        .setLabel(BUTTON.pickProduct.label)
-        .setEmoji(BUTTON.pickProduct.emoji)
-        .setStyle(ButtonStyle.Success)
-    );
+    row.addComponents(button(picker.PICK_ID.button, BUTTON.pickProduct, ButtonStyle.Success));
   }
   return row;
 }
@@ -126,8 +160,8 @@ const ticketComponents = (type, config) => [openButtons(type), ...(type === "ord
 
 const closedButtons = () =>
   new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId(ID.reopen).setLabel("เปิดอีกครั้ง").setEmoji("🔓").setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId(ID.remove).setLabel("ลบห้อง").setEmoji("🗑️").setStyle(ButtonStyle.Danger)
+    button(ID.reopen, BUTTON.reopen),
+    button(ID.remove, BUTTON.remove, ButtonStyle.Danger)
   );
 
 const confirmRow = (id, label) =>
@@ -152,7 +186,8 @@ async function callAdmin(interaction, ticket, { store, now = Date.now }) {
   const roles = adminRoles(store);
   try {
     await interaction.channel.send({
-      content: render(TEXT.callAdmin, { user: `<@${interaction.user.id}>`, staff_role: roles.map((id) => `<@&${id}>`).join(" ") }),
+      content: roles.map((id) => `<@&${id}>`).join(" "),
+      embeds: [embed(render(TEXT.callAdmin, { user: `<@${interaction.user.id}>` }))],
       allowedMentions: { parse: [], roles }
     });
   } catch (error) {
@@ -163,8 +198,11 @@ async function callAdmin(interaction, ticket, { store, now = Date.now }) {
   return ephemeral(interaction, TEXT.callAdminSent);
 }
 
-/** Greeting for the ticket type, then the staff notice with the admin role ping. */
-function greeting(ticket, roles, vars = {}) {
+/**
+ * The first message in a new room: the greeting as an embed, and a short line above it that
+ * pings the customer and the admin roles (mentions inside an embed never ping).
+ */
+function greetingPayload(ticket, roles, vars = {}, config) {
   const user = `<@${ticket.user_id}>`;
   const hello = render(TEXT.greeting[ticket.type], { ...vars, user });
   const staff = render(TEXT.staffNotice, {
@@ -172,7 +210,12 @@ function greeting(ticket, roles, vars = {}) {
     user,
     staff_role: roles.map((id) => `<@&${id}>`).join(" ")
   });
-  return staff ? `${hello}\n\n-# ${staff}` : hello;
+  return {
+    content: staff ? `${user}\n-# ${staff}` : user,
+    embeds: [embed(hello, `${TYPES[ticket.type].label} #${String(ticket.number).padStart(4, "0")}`)],
+    components: ticketComponents(ticket.type, config),
+    allowedMentions: { users: [ticket.user_id], roles }
+  };
 }
 
 function channelName(type, number) {
@@ -232,23 +275,40 @@ async function sendTranscript(channel, ticket, store) {
   if (!log?.isTextBased?.()) return false;
   const text = formatTranscript(ticket, await fetchAllMessages(channel));
   await log.send({
-    content: `📄 Transcript ทิกเก็ต #${String(ticket.number).padStart(4, "0")} (${TYPES[ticket.type]?.label}) ของ <@${ticket.user_id}>`,
+    content: `${EMOJI.note} Transcript ทิกเก็ต #${String(ticket.number).padStart(4, "0")} (${TYPES[ticket.type]?.label}) ของ <@${ticket.user_id}>`,
     files: [{ attachment: Buffer.from(text, "utf8"), name: `transcript-${ticket.type}-${ticket.number}.txt` }],
     allowedMentions: { parse: [] }
   });
   return true;
 }
 
-async function openTicket(interaction, type, deps) {
+/** Posts the product the customer chose; a failure here never undoes the room. */
+async function postChoice(channel, choice) {
+  if (!choice) return;
+  await channel.send(choice).catch((error) => console.error("Could not post the chosen product:", error.message));
+}
+
+/**
+ * Opens (or points to) the customer's room for `type`. With `update`, the answer replaces the
+ * ephemeral menu the customer used; `choice` is a product from the menu, posted in the room.
+ */
+async function openTicket(interaction, type, deps, { update = false, choice = null } = {}) {
   const { store, client, shopBot } = deps;
-  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  if (update) await interaction.deferUpdate();
+  else await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const guild = interaction.guild;
   const userId = interaction.user.id;
 
   const existing = store.data.getOpenTicket(guild.id, userId, type);
   if (existing) {
     const channel = existing.channel_id ? await guild.channels.fetch(existing.channel_id).catch(() => null) : null;
-    if (channel) return ephemeral(interaction, render(TEXT.alreadyOpen, { channel: `<#${channel.id}>` }));
+    if (channel) {
+      if (choice) {
+        await postChoice(channel, choice);
+        return ephemeral(interaction, render(TEXT.pickSentRoom, { channel: `<#${channel.id}>` }));
+      }
+      return ephemeral(interaction, render(TEXT.alreadyOpen, { channel: `<#${channel.id}>` }));
+    }
     // The room was removed by hand; free the slot.
     store.data.markTicketDeleted(existing.id);
   }
@@ -268,21 +328,18 @@ async function openTicket(interaction, type, deps) {
     });
     store.data.attachTicketChannel(reserved.id, channel.id);
     const ticket = store.data.getTicketByChannel(channel.id);
-    await channel.send({
-      content: greeting(ticket, roles, ownerVars(store)),
-      components: ticketComponents(type, deps.config),
-      allowedMentions: { users: [userId], roles }
-    });
-    return ephemeral(interaction, `เปิด ticket แล้วที่ <#${channel.id}>`);
+    await channel.send(greetingPayload(ticket, roles, ownerVars(store), deps.config));
+    await postChoice(channel, choice);
+    return ephemeral(interaction, render(TEXT.opened, { channel: `<#${channel.id}>` }));
   } catch (error) {
     store.data.dropTicket(reserved.id);
     console.error("Ticket create failed:", error);
-    return ephemeral(interaction, "เปิด ticket ไม่สำเร็จ แจ้งแอดมินได้เลยครับ");
+    return ephemeral(interaction, TEXT.openFailed);
   }
 }
 
 async function closeTicket(interaction, ticket, { store }) {
-  await interaction.update({ content: "กำลังปิด ticket...", components: [] });
+  await interaction.update(picker.notice("กำลังปิด ticket..."));
   if (!store.data.closeTicket(ticket.id, interaction.user.id)) return;
   const channel = interaction.channel;
   const saved = await sendTranscript(channel, ticket, store).catch((error) => {
@@ -293,62 +350,85 @@ async function closeTicket(interaction, ticket, { store }) {
     console.error("Could not lock ticket:", error.message);
   });
   await channel.send({
-    content: `🔒 ticket ปิดแล้วโดย <@${interaction.user.id}>${saved ? "" : "\n(ยังไม่ได้บันทึก transcript: ตั้งห้องด้วย /ticket-setup)"}`,
+    embeds: [embed(`${EMOJI.close} ticket ปิดแล้วโดย <@${interaction.user.id}>${saved ? "" : "\n-# ยังไม่ได้บันทึก transcript: ตั้งห้องด้วย /ticket-setup"}`)],
     components: [closedButtons()],
     allowedMentions: { parse: [] }
   });
 }
 
-/** Replaces the ephemeral picker message with plain text. */
-const pickerText = (interaction, content) => interaction.editReply({ content, components: [], allowedMentions: { parse: [] } });
-
 /**
- * The "เลือกสินค้า" steps. Read-only: it lists products and posts the choice; it never buys.
- * Select steps look products up again by id, so a list that changed in between is caught.
+ * The product menu, all embeds: category -> product -> package. Read-only: it lists the
+ * store's products and posts the choice; it never buys. Steps look products up again by id,
+ * so a list that changed in between is caught.
+ *
+ * `mode` "buy" comes from the panel (the choice opens an order room), "pick" from the
+ * "เลือกสินค้า" button in an order room (the choice is posted in that room).
+ * `step` is start, category, product, variant or back; `arg` is the id in the custom_id.
  */
-async function pickProduct(interaction, ticket, action, arg, { config, catalog }) {
+async function productMenu(interaction, mode, step, arg, deps) {
+  const { config } = deps;
   const links = linksOf(config);
   const unavailable = render(TEXT.pickUnavailable, { shop_url: links.shopUrl });
-  if (ticket.type !== "order" || ticket.status !== "open") return ephemeral(interaction, "ใช้ได้เฉพาะในห้องสั่งซื้อที่ยังเปิดอยู่ครับ");
   if (!picker.pickerAvailable(config)) return ephemeral(interaction, unavailable);
 
-  const first = action === "pick";
-  if (first) await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  if (step === "start" && mode === "pick") await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   else await interaction.deferUpdate();
+  const show = (view) => interaction.editReply(view);
 
-  let products;
+  let groups;
   try {
-    products = await (catalog || picker.catalogFor(config)).get();
+    groups = picker.shopCategories(await (deps.catalog || picker.catalogFor(config)).get());
   } catch (error) {
-    console.error("Product picker: could not load products:", error.message);
-    return pickerText(interaction, unavailable);
+    console.error("Product menu: could not load products:", error.message);
+    return show(picker.notice(unavailable));
   }
   const value = interaction.values?.[0];
-  const show = (view) => interaction.editReply({ ...view, allowedMentions: { parse: [] } });
+  const page = value?.startsWith("page:") ? Number(value.slice(5)) : null;
 
-  if (first || action === "pick-category") {
-    const view = picker.buildPicker(products, { categoryId: first ? null : value, links });
-    if (view) return show(view);
-    return pickerText(interaction, first ? unavailable : TEXT.pickStale);
+  if (step === "start" || (step === "back" && !arg) || (step === "category" && page)) {
+    return show(picker.categoryView(groups, { mode, page: page || 1, links }) || picker.notice(unavailable));
+  }
+  if (step === "category" || step === "back" || (step === "product" && page)) {
+    const view = picker.productView(groups, step === "category" ? value : arg, { mode, page: page || 1, links });
+    return show(view || picker.notice(TEXT.pickStale));
   }
 
-  const product = picker.findProduct(products, action === "pick-product" ? value : arg);
-  if (!product) return pickerText(interaction, TEXT.pickStale);
+  const found = picker.findProduct(groups, step === "product" ? value : arg);
+  if (!found) return show(picker.notice(TEXT.pickStale));
   let option = null;
-  if (action === "pick-product") {
-    const view = picker.buildPackagePicker(product, { links });
+  if (step === "product" || page) {
+    const view = picker.packageView(found.product, { mode, categoryId: found.group.id, page: page || 1, links });
     if (view) return show(view);
+    if (page) return show(picker.notice(TEXT.pickStale));
   } else {
-    option = picker.findPackage(product, value);
-    if (!option) return pickerText(interaction, TEXT.pickStale);
+    option = picker.findPackage(found.product, value);
+    if (!option) return show(picker.notice(TEXT.pickStale));
   }
+
+  const choice = picker.choiceMessage(found.product, option, { links, userId: interaction.user.id });
+  if (mode === "buy") return openTicket(interaction, "order", deps, { update: true, choice });
   try {
-    await interaction.channel.send(picker.choiceMessage(product, option));
+    await interaction.channel.send(choice);
   } catch (error) {
-    console.error("Product picker: could not post the choice:", error.message);
-    return pickerText(interaction, unavailable);
+    console.error("Product menu: could not post the choice:", error.message);
+    return show(picker.notice(unavailable));
   }
-  return pickerText(interaction, TEXT.pickSent);
+  return show(picker.notice(TEXT.pickSent));
+}
+
+/** The answer to a pick in the "ติดต่อแอดมิน" menu. */
+async function chooseTopic(interaction, deps) {
+  const topic = interaction.values?.[0];
+  if (topic === "web") return interaction.update(webPayload(deps.config));
+  if (topic === "order" && picker.pickerAvailable(deps.config)) return productMenu(interaction, "buy", "start", "", deps);
+  if (TOPICS.includes(topic)) return openTicket(interaction, topic, deps, { update: true });
+  return ephemeral(interaction, TEXT.pickStale);
+}
+
+/** custom_id action "buy-product" -> ["buy", "product"]; null when it is not a menu step. */
+function menuStep(action) {
+  const match = /^(buy|pick)-(category|product|variant|back)$/.exec(action);
+  return match ? [match[1], match[2]] : null;
 }
 
 async function handleInteraction(interaction, deps) {
@@ -363,9 +443,27 @@ async function handleInteraction(interaction, deps) {
   }
 
   const [action, type, ...rest] = interaction.customId.slice(PREFIX.length).split(":");
+  const arg = [type, ...rest].filter((part) => part != null).join(":");
   if (action === "open") {
     if (!TYPES[type]) return true;
     await openTicket(interaction, type, deps);
+    return true;
+  }
+  if (action === "contact") {
+    await interaction.reply({ ...topicPayload(), flags: MessageFlags.Ephemeral });
+    return true;
+  }
+  if (action === "topic") {
+    await chooseTopic(interaction, deps);
+    return true;
+  }
+  if (action === "buy-open") {
+    await openTicket(interaction, "order", deps, { update: true });
+    return true;
+  }
+  const menu = menuStep(action);
+  if (menu?.[0] === "buy") {
+    await productMenu(interaction, "buy", menu[1], arg, deps);
     return true;
   }
 
@@ -384,7 +482,7 @@ async function handleInteraction(interaction, deps) {
       if (!admin) return ephemeral(interaction, "เฉพาะแอดมินเท่านั้น").then(() => true);
       if (ticket.claimed_by) return ephemeral(interaction, `<@${ticket.claimed_by}> รับเรื่องนี้แล้ว`).then(() => true);
       store.data.claimTicket(ticket.id, interaction.user.id);
-      await interaction.reply({ content: `🙋 แอดมิน <@${interaction.user.id}> รับเรื่องนี้แล้วครับ`, allowedMentions: { parse: [] } });
+      await interaction.reply({ embeds: [embed(`${EMOJI.take} แอดมิน <@${interaction.user.id}> รับเรื่องนี้แล้วครับ`)], allowedMentions: { parse: [] } });
       return true;
     case "call-admin":
       await callAdmin(interaction, ticket, deps);
@@ -393,7 +491,9 @@ async function handleInteraction(interaction, deps) {
     case "pick-category":
     case "pick-product":
     case "pick-variant":
-      await pickProduct(interaction, ticket, action, [type, ...rest].join(":"), deps);
+    case "pick-back":
+      if (ticket.type !== "order" || ticket.status !== "open") return ephemeral(interaction, "ใช้ได้เฉพาะในห้องสั่งซื้อที่ยังเปิดอยู่ครับ").then(() => true);
+      await productMenu(interaction, "pick", action === "pick" ? "start" : menuStep(action)[1], arg, deps);
       return true;
     case "close":
       if (ticket.status !== "open") return ephemeral(interaction, "ticket นี้ปิดแล้ว").then(() => true);
@@ -402,7 +502,7 @@ async function handleInteraction(interaction, deps) {
         return ephemeral(interaction, why).then(() => true);
       }
       await interaction.reply({
-        content: render(TEXT.closeConfirm),
+        embeds: [embed(render(TEXT.closeConfirm))],
         components: [confirmRow(ID.closeYes, "ปิด ticket")],
         flags: MessageFlags.Ephemeral
       });
@@ -423,7 +523,8 @@ async function handleInteraction(interaction, deps) {
         AttachFiles: true
       });
       await interaction.reply({
-        content: `🔓 เปิด ticket อีกครั้งแล้ว <@${ticket.user_id}>`,
+        content: `<@${ticket.user_id}>`,
+        embeds: [embed(`${EMOJI.reopen} เปิด ticket อีกครั้งแล้ว`)],
         components: ticketComponents(ticket.type, deps.config),
         allowedMentions: { users: [ticket.user_id] }
       });
@@ -432,14 +533,14 @@ async function handleInteraction(interaction, deps) {
     case "delete":
       if (!admin) return ephemeral(interaction, "ลบได้เฉพาะแอดมิน").then(() => true);
       await interaction.reply({
-        content: "ลบห้อง ticket นี้ถาวรเลยไหมครับ",
+        embeds: [embed("ลบห้อง ticket นี้ถาวรเลยไหมครับ")],
         components: [confirmRow(ID.removeYes, "ยืนยันลบ")],
         flags: MessageFlags.Ephemeral
       });
       return true;
     case "delete-yes":
       if (!admin) return true;
-      await interaction.update({ content: "กำลังลบ...", components: [] });
+      await interaction.update(picker.notice("กำลังลบ..."));
       if (ticket.status === "open") await sendTranscript(interaction.channel, ticket, store).catch(() => false);
       store.data.markTicketDeleted(ticket.id);
       await interaction.channel.delete(`Ticket deleted by ${interaction.user.id}`).catch((error) => {
@@ -458,12 +559,14 @@ module.exports = {
   adminRoles,
   categoryFor,
   openButtons,
-  rulesText,
   shopRow,
   ticketComponents,
   formatTranscript,
-  greeting,
+  greetingPayload,
   handleInteraction,
   isSupportAdmin,
-  panelPayload
+  panelPayload,
+  rulesPayload,
+  topicPayload,
+  webPayload
 };

@@ -53,6 +53,34 @@ async function fetchResellerProducts(seluna, { fetchImpl = globalThis.fetch } = 
   return products;
 }
 
+async function getJson(url, fetchImpl) {
+  const response = await fetchImpl(url, {
+    headers: { Accept: "application/json" },
+    redirect: "manual",
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
+}
+
+/**
+ * Everything the public shop shows, without a key: GET /api/products and /api/categories.
+ * Signed out, the API gives the normal customer price (never a VIP or reseller price).
+ * Categories only set the order and the picture; a failure there is not fatal.
+ */
+async function fetchShopCatalog(seluna, { fetchImpl = globalThis.fetch } = {}) {
+  if (!seluna?.shopUrl) throw new Error("ยังไม่ได้ตั้ง SELUNA_SHOP_URL");
+  const [products, categories] = await Promise.all([
+    getJson(`${seluna.shopUrl}/api/products`, fetchImpl).catch((error) => {
+      throw new Error(`ดึงสินค้าจากหน้าร้านไม่สำเร็จ: ${error.message}`);
+    }),
+    getJson(`${seluna.shopUrl}/api/categories`, fetchImpl).catch(() => null)
+  ]);
+  if (!Array.isArray(products)) throw new Error("ดึงสินค้าจากหน้าร้านไม่สำเร็จ: รูปแบบข้อมูลไม่ถูกต้อง");
+  return { products, categories: Array.isArray(categories) ? categories : [] };
+}
+
 module.exports = {
-  fetchResellerProducts
+  fetchResellerProducts,
+  fetchShopCatalog
 };
