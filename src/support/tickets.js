@@ -10,6 +10,7 @@ const {
 } = require("discord.js");
 const { loadLinks } = require("../config");
 const { BUTTON, TEXT, ownerVars, render } = require("../messages");
+const picker = require("./product-picker");
 
 const TYPES = {
   order: { ...BUTTON.order, slug: "สั่งซื้อ" },
@@ -96,6 +97,32 @@ const openButtons = (type) => {
     new ButtonBuilder().setCustomId(ID.close).setLabel(close.label).setEmoji(close.emoji).setStyle(ButtonStyle.Secondary)
   );
 };
+
+/**
+ * Web shortcuts under an order greeting: top-up and shop links, plus "เลือกสินค้า" when the
+ * reseller API key is set. A later "my web account" button (once the storefront can link a
+ * Discord user) belongs in this row too.
+ */
+function shopRow(config) {
+  const links = linksOf(config);
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setURL(links.topupUrl).setLabel(BUTTON.topup.label).setEmoji(BUTTON.topup.emoji).setStyle(ButtonStyle.Link),
+    new ButtonBuilder().setURL(links.shopUrl).setLabel(BUTTON.shopWeb.label).setEmoji(BUTTON.shopWeb.emoji).setStyle(ButtonStyle.Link)
+  );
+  if (picker.pickerAvailable(config)) {
+    row.addComponents(
+      new ButtonBuilder()
+        .setCustomId(picker.PICK_ID.button)
+        .setLabel(BUTTON.pickProduct.label)
+        .setEmoji(BUTTON.pickProduct.emoji)
+        .setStyle(ButtonStyle.Success)
+    );
+  }
+  return row;
+}
+
+/** Button rows for an open ticket: staff buttons, and web shortcuts in order rooms. */
+const ticketComponents = (type, config) => [openButtons(type), ...(type === "order" ? [shopRow(config)] : [])];
 
 const closedButtons = () =>
   new ActionRowBuilder().addComponents(
@@ -212,7 +239,8 @@ async function sendTranscript(channel, ticket, store) {
   return true;
 }
 
-async function openTicket(interaction, type, { store, client, shopBot }) {
+async function openTicket(interaction, type, deps) {
+  const { store, client, shopBot } = deps;
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const guild = interaction.guild;
   const userId = interaction.user.id;
@@ -242,7 +270,7 @@ async function openTicket(interaction, type, { store, client, shopBot }) {
     const ticket = store.data.getTicketByChannel(channel.id);
     await channel.send({
       content: greeting(ticket, roles, ownerVars(store)),
-      components: [openButtons(type)],
+      components: ticketComponents(type, deps.config),
       allowedMentions: { users: [userId], roles }
     });
     return ephemeral(interaction, `เปิด ticket แล้วที่ <#${channel.id}>`);
@@ -271,8 +299,61 @@ async function closeTicket(interaction, ticket, { store }) {
   });
 }
 
+/** Replaces the ephemeral picker message with plain text. */
+const pickerText = (interaction, content) => interaction.editReply({ content, components: [], allowedMentions: { parse: [] } });
+
+/**
+ * The "เลือกสินค้า" steps. Read-only: it lists products and posts the choice; it never buys.
+ * Select steps look products up again by id, so a list that changed in between is caught.
+ */
+async function pickProduct(interaction, ticket, action, arg, { config, catalog }) {
+  const links = linksOf(config);
+  const unavailable = render(TEXT.pickUnavailable, { shop_url: links.shopUrl });
+  if (ticket.type !== "order" || ticket.status !== "open") return ephemeral(interaction, "ใช้ได้เฉพาะในห้องสั่งซื้อที่ยังเปิดอยู่ครับ");
+  if (!picker.pickerAvailable(config)) return ephemeral(interaction, unavailable);
+
+  const first = action === "pick";
+  if (first) await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  else await interaction.deferUpdate();
+
+  let products;
+  try {
+    products = await (catalog || picker.catalogFor(config)).get();
+  } catch (error) {
+    console.error("Product picker: could not load products:", error.message);
+    return pickerText(interaction, unavailable);
+  }
+  const value = interaction.values?.[0];
+  const show = (view) => interaction.editReply({ ...view, allowedMentions: { parse: [] } });
+
+  if (first || action === "pick-category") {
+    const view = picker.buildPicker(products, { categoryId: first ? null : value, links });
+    if (view) return show(view);
+    return pickerText(interaction, first ? unavailable : TEXT.pickStale);
+  }
+
+  const product = picker.findProduct(products, action === "pick-product" ? value : arg);
+  if (!product) return pickerText(interaction, TEXT.pickStale);
+  let option = null;
+  if (action === "pick-product") {
+    const view = picker.buildPackagePicker(product, { links });
+    if (view) return show(view);
+  } else {
+    option = picker.findPackage(product, value);
+    if (!option) return pickerText(interaction, TEXT.pickStale);
+  }
+  try {
+    await interaction.channel.send(picker.choiceMessage(product, option));
+  } catch (error) {
+    console.error("Product picker: could not post the choice:", error.message);
+    return pickerText(interaction, unavailable);
+  }
+  return pickerText(interaction, TEXT.pickSent);
+}
+
 async function handleInteraction(interaction, deps) {
-  if (!interaction.isButton?.() || !interaction.customId.startsWith(PREFIX)) return false;
+  const component = interaction.isButton?.() || interaction.isStringSelectMenu?.();
+  if (!component || !interaction.customId.startsWith(PREFIX)) return false;
   const { store } = deps;
   if (!interaction.guild) return true;
 
@@ -281,7 +362,7 @@ async function handleInteraction(interaction, deps) {
     return true;
   }
 
-  const [, action, type] = interaction.customId.split(":");
+  const [action, type, ...rest] = interaction.customId.slice(PREFIX.length).split(":");
   if (action === "open") {
     if (!TYPES[type]) return true;
     await openTicket(interaction, type, deps);
@@ -307,6 +388,12 @@ async function handleInteraction(interaction, deps) {
       return true;
     case "call-admin":
       await callAdmin(interaction, ticket, deps);
+      return true;
+    case "pick":
+    case "pick-category":
+    case "pick-product":
+    case "pick-variant":
+      await pickProduct(interaction, ticket, action, [type, ...rest].join(":"), deps);
       return true;
     case "close":
       if (ticket.status !== "open") return ephemeral(interaction, "ticket นี้ปิดแล้ว").then(() => true);
@@ -337,7 +424,7 @@ async function handleInteraction(interaction, deps) {
       });
       await interaction.reply({
         content: `🔓 เปิด ticket อีกครั้งแล้ว <@${ticket.user_id}>`,
-        components: [openButtons(ticket.type)],
+        components: ticketComponents(ticket.type, deps.config),
         allowedMentions: { users: [ticket.user_id] }
       });
       return true;
@@ -372,6 +459,8 @@ module.exports = {
   categoryFor,
   openButtons,
   rulesText,
+  shopRow,
+  ticketComponents,
   formatTranscript,
   greeting,
   handleInteraction,

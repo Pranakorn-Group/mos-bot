@@ -100,6 +100,23 @@ const TEXT = {
   callAdmin: ["📣 คุณ {user} เรียกแอดมินครับ {staff_role}"],
   callAdminSent: "เรียกแอดมินให้แล้วครับ รอสักครู่นะครับ",
   callAdminWait: ["เพิ่งเรียกแอดมินไปครับ รออีก {minutes} นาทีค่อยกดใหม่ได้"],
+  // 5b) "เลือกสินค้า" picker in order tickets (ephemeral, only the presser sees it)
+  pickCategory: "เลือกหมวดสินค้าก่อนครับ",
+  pickProduct: "เลือกสินค้าที่ต้องการครับ",
+  pickPackage: ["เลือกแพ็กเกจของ {name} ครับ"],
+  pickCategoryPlaceholder: "เลือกหมวดสินค้า",
+  pickProductPlaceholder: "เลือกสินค้า",
+  pickPackagePlaceholder: "เลือกแพ็กเกจ",
+  pickOptionPrice: ["{price} บาท"],
+  pickOptionCount: ["{count} รายการ"],
+  pickOptionSoldOut: "หมด",
+  pickMore: [["แสดงได้ไม่เกิน 25 รายการ", " ดูทั้งหมดได้ที่ {shop_url}"]],
+  pickUnavailable: [["ตอนนี้ดึงรายการสินค้าไม่ได้ครับ", " ดูสินค้าได้ที่ {shop_url}", " แล้วพิมพ์บอกแอดมินในห้องนี้ได้เลย"]],
+  pickStale: "รายการสินค้าเปลี่ยนไปแล้ว กดปุ่ม \"เลือกสินค้า\" ใหม่อีกครั้งครับ",
+  pickSent: "ส่งสินค้าที่เลือกให้แอดมินในห้องแล้วครับ",
+  // posted in the ticket for the admin; mentions nobody
+  productChosen: ["🛒 ลูกค้าเลือก: {name} ราคา {price} บาท"],
+  productChosenNoPrice: ["🛒 ลูกค้าเลือก: {name} (รอแอดมินแจ้งราคา)"],
   // 6) level-up
   levelUp: ["คุณ {user} พิมพ์จนอัพไปถึงเลเวล {level} แล้ว 🎉"],
   // 7) join and leave (leave uses the username: a member who left cannot be mentioned)
@@ -130,6 +147,9 @@ const BUTTON = {
   close: { label: "ปิด ticket", emoji: "🔒" },
   claim: { label: "รับเรื่อง", emoji: "🙋" },
   callAdmin: { label: "เรียกแอดมิน", emoji: "📣" },
+  topup: { label: "เติมเงิน", emoji: "💰" },
+  shopWeb: { label: "ดูสินค้าบนเว็บ", emoji: "🔗" },
+  pickProduct: { label: "เลือกสินค้า", emoji: "🛍️" },
   closeAdmin: { label: "ปิดห้อง (แอดมิน)", emoji: "🔒" },
   member: { label: "รับยศสมาชิก", emoji: "✅" },
   slipRetry: { label: "ตรวจสลิปนี้อีกครั้ง (แอดมิน)", emoji: "🔁" }

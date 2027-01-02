@@ -32,7 +32,10 @@ const BOT_VARS = {
   type: "สั่งซื้อ",
   staff_role: "<@&3>",
   ticket_name: "สั่งซื้อ-0001",
-  minutes: 10
+  minutes: 10,
+  name: "สินค้าทดลอง",
+  price: "99",
+  shop_url: "https://shop.example.test"
 };
 
 function allTexts() {
