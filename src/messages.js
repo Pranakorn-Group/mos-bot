@@ -96,6 +96,10 @@ const TEXT = {
     "ไม่มีอะไรแล้วกดปุ่ม \"ปิด ticket\" ได้เลย"
   ],
   closeConfirm: ["ปิด ticket นี้เลยไหมครับ ปิดแล้วเปิดกลับไม่ได้"],
+  // 5) call admin button in an open ticket (pings the admin roles only)
+  callAdmin: ["📣 คุณ {user} เรียกแอดมินครับ {staff_role}"],
+  callAdminSent: "เรียกแอดมินให้แล้วครับ รอสักครู่นะครับ",
+  callAdminWait: ["เพิ่งเรียกแอดมินไปครับ รออีก {minutes} นาทีค่อยกดใหม่ได้"],
   // 6) level-up
   levelUp: ["คุณ {user} พิมพ์จนอัพไปถึงเลเวล {level} แล้ว 🎉"],
   // 7) join and leave (leave uses the username: a member who left cannot be mentioned)
@@ -124,6 +128,8 @@ const BUTTON = {
   graphic: { label: "กราฟฟิก", emoji: "🎨" },
   web: { label: "เช่าเว็บ", emoji: "🌐" },
   close: { label: "ปิด ticket", emoji: "🔒" },
+  claim: { label: "รับเรื่อง", emoji: "🙋" },
+  callAdmin: { label: "เรียกแอดมิน", emoji: "📣" },
   closeAdmin: { label: "ปิดห้อง (แอดมิน)", emoji: "🔒" },
   member: { label: "รับยศสมาชิก", emoji: "✅" },
   slipRetry: { label: "ตรวจสลิปนี้อีกครั้ง (แอดมิน)", emoji: "🔁" }

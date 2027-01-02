@@ -23,10 +23,12 @@ const PANEL_TYPES = ["order", "issue", "graphic"];
 const DEFAULT_ADMIN_ROLES = ["870581056426901526"];
 const PREFIX = "p5t:";
 const MAX_TRANSCRIPT_MESSAGES = 2000;
+const CALL_ADMIN_COOLDOWN_MS = 10 * 60 * 1000;
 
 const ID = {
   open: (type) => `${PREFIX}open:${type}`,
   claim: `${PREFIX}claim`,
+  callAdmin: `${PREFIX}call-admin`,
   close: `${PREFIX}close`,
   closeYes: `${PREFIX}close-yes`,
   reopen: `${PREFIX}reopen`,
@@ -89,7 +91,8 @@ const rulesText = (store) => render(TEXT.rules, ownerVars(store));
 const openButtons = (type) => {
   const close = TYPES[type]?.permanent ? BUTTON.closeAdmin : BUTTON.close;
   return new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId(ID.claim).setLabel("รับเรื่อง").setEmoji("🙋").setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setCustomId(ID.claim).setLabel(BUTTON.claim.label).setEmoji(BUTTON.claim.emoji).setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setCustomId(ID.callAdmin).setLabel(BUTTON.callAdmin.label).setEmoji(BUTTON.callAdmin.emoji).setStyle(ButtonStyle.Secondary),
     new ButtonBuilder().setCustomId(ID.close).setLabel(close.label).setEmoji(close.emoji).setStyle(ButtonStyle.Secondary)
   );
 };
@@ -102,6 +105,36 @@ const closedButtons = () =>
 
 const confirmRow = (id, label) =>
   new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(ButtonStyle.Danger));
+
+// Last "เรียกแอดมิน" press per ticket, kept per store so each bot (and each test) has its own.
+const callAdminAt = new WeakMap();
+
+/**
+ * Pings the admin roles once per cooldown. Anyone in the room may press it; only the admin
+ * roles can be mentioned, never @everyone or a user.
+ */
+async function callAdmin(interaction, ticket, { store, now = Date.now }) {
+  if (ticket.status !== "open") return ephemeral(interaction, "ticket นี้ปิดแล้ว");
+  if (!callAdminAt.has(store)) callAdminAt.set(store, new Map());
+  const last = callAdminAt.get(store);
+  const at = now();
+  const wait = (last.get(ticket.id) ?? -Infinity) + CALL_ADMIN_COOLDOWN_MS - at;
+  if (wait > 0) return ephemeral(interaction, render(TEXT.callAdminWait, { minutes: Math.ceil(wait / 60_000) }));
+
+  last.set(ticket.id, at);
+  const roles = adminRoles(store);
+  try {
+    await interaction.channel.send({
+      content: render(TEXT.callAdmin, { user: `<@${interaction.user.id}>`, staff_role: roles.map((id) => `<@&${id}>`).join(" ") }),
+      allowedMentions: { parse: [], roles }
+    });
+  } catch (error) {
+    last.delete(ticket.id);
+    console.error("Call admin failed:", error.message);
+    return ephemeral(interaction, "เรียกแอดมินไม่สำเร็จ ลองพิมพ์ในห้องนี้แทนได้เลยครับ");
+  }
+  return ephemeral(interaction, TEXT.callAdminSent);
+}
 
 /** Greeting for the ticket type, then the staff notice with the admin role ping. */
 function greeting(ticket, roles, vars = {}) {
@@ -272,6 +305,9 @@ async function handleInteraction(interaction, deps) {
       store.data.claimTicket(ticket.id, interaction.user.id);
       await interaction.reply({ content: `🙋 แอดมิน <@${interaction.user.id}> รับเรื่องนี้แล้วครับ`, allowedMentions: { parse: [] } });
       return true;
+    case "call-admin":
+      await callAdmin(interaction, ticket, deps);
+      return true;
     case "close":
       if (ticket.status !== "open") return ephemeral(interaction, "ticket นี้ปิดแล้ว").then(() => true);
       if (!mayClose) {
@@ -329,6 +365,7 @@ async function handleInteraction(interaction, deps) {
 }
 
 module.exports = {
+  CALL_ADMIN_COOLDOWN_MS,
   ID,
   TYPES,
   adminRoles,

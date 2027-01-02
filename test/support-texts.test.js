@@ -31,7 +31,8 @@ const BOT_VARS = {
   channel: "<#2>",
   type: "สั่งซื้อ",
   staff_role: "<@&3>",
-  ticket_name: "สั่งซื้อ-0001"
+  ticket_name: "สั่งซื้อ-0001",
+  minutes: 10
 };
 
 function allTexts() {
@@ -158,4 +159,53 @@ test("the member role button refuses any role with staff powers or above the bot
   assert.ok(unsafeReason(role([], 5, { managed: true }), bot));
   assert.ok(unsafeReason(role([], 5, { id: GUILD }), bot), "@everyone");
   assert.ok(unsafeReason(null, bot));
+});
+
+test("call admin pings only the admin roles, then waits out the cooldown", async () => {
+  const store = makeStore();
+  store.data.setEnabled("tickets", true);
+  store.data.setSetting("ticket_admin_roles", ["300000000000000001", "300000000000000002"]);
+  const room = store.data.reserveTicket({ guildId: GUILD, userId: CUSTOMER, type: "order" });
+  store.data.attachTicketChannel(room.id, "500000000000000003");
+
+  const sent = [];
+  let clock = 1_000_000;
+  const press = async () => {
+    const { interaction, replies } = ticketButton(store, { customId: "p5t:call-admin", channelId: "500000000000000003", userId: CUSTOMER });
+    interaction.channel = { send: async (payload) => sent.push(payload) };
+    await tickets.handleInteraction(interaction, { store, now: () => clock });
+    return replies[0];
+  };
+
+  const first = await press();
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].content, /<@&300000000000000001> <@&300000000000000002>/);
+  assert.deepEqual(sent[0].allowedMentions, { parse: [], roles: ["300000000000000001", "300000000000000002"] });
+  assert.equal(sent[0].allowedMentions.users, undefined, "the customer is named, never pinged");
+  assert.doesNotMatch(sent[0].content, /@everyone|@here/);
+  assert.ok(first.flags, "the presser gets an ephemeral answer");
+
+  clock += 4 * 60 * 1000;
+  const again = await press();
+  assert.equal(sent.length, 1, "no second ping inside the cooldown");
+  assert.match(again.content, /รออีก 6 นาที/);
+  assert.ok(again.flags);
+
+  clock += tickets.CALL_ADMIN_COOLDOWN_MS;
+  await press();
+  assert.equal(sent.length, 2, "works again after the cooldown");
+
+  assert.ok(tickets.openButtons("order").components.some((b) => b.data.custom_id === "p5t:call-admin"));
+  assert.ok(tickets.openButtons("web").components.some((b) => b.data.custom_id === "p5t:call-admin"));
+});
+
+test("call admin works only in rooms this bot made", async () => {
+  const store = makeStore();
+  store.data.setEnabled("tickets", true);
+  const { interaction, replies } = ticketButton(store, { customId: "p5t:call-admin", channelId: "500000000000000099", userId: CUSTOMER });
+  const sent = [];
+  interaction.channel = { send: async (payload) => sent.push(payload) };
+  await tickets.handleInteraction(interaction, { store });
+  assert.equal(sent.length, 0);
+  assert.match(replies[0].content, /ไม่ใช่ ticket ของบอทนี้/);
 });
