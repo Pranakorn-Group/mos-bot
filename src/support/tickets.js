@@ -294,8 +294,11 @@ async function postChoice(channel, choice) {
  */
 async function openTicket(interaction, type, deps, { update = false, choice = null } = {}) {
   const { store, client, shopBot } = deps;
-  if (update) await interaction.deferUpdate();
-  else await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  // The product menu has already acknowledged the click; Discord rejects a second one.
+  if (!interaction.deferred && !interaction.replied) {
+    if (update) await interaction.deferUpdate();
+    else await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  }
   const guild = interaction.guild;
   const userId = interaction.user.id;
 

@@ -1,3 +1,4 @@
+const { MessageFlags } = require("discord.js");
 const { createTextCommand, readOption } = require("../../commands/helpers");
 const { respondInteraction } = require("../../utils/respond");
 const { panelPayload, rulesPayload } = require("../tickets");
@@ -17,7 +18,13 @@ module.exports = createTextCommand({
   ],
   async execute(context) {
     if (!context.store.data.isEnabled("tickets")) throw new Error("เปิดระบบก่อนด้วย /feature name:tickets state:on");
-    const channel = context.interaction.channel;
+    // Posting a banner can take longer than Discord's 3 seconds, so answer "thinking" first;
+    // respondInteraction then fills in that reply.
+    const interaction = context.interaction;
+    if (context.type === "slash" && !interaction.deferred && !interaction.replied) {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    }
+    const channel = interaction.channel;
     const banner = readOption(context, "banner");
     if (banner) {
       const type = String(banner.contentType || "").split(";")[0].toLowerCase();

@@ -191,10 +191,13 @@ function component({ customId, values, select = false, channelId = "500000000000
     member: { permissions: { has: () => false }, roles: { cache: new Map() } },
     user: { id: CUSTOMER },
     channel: { send: async (payload) => sent.push(payload) },
+    // Like Discord: a click may be acknowledged only once.
     deferReply: async () => {
+      if (interaction.deferred || interaction.replied) throw new Error("InteractionAlreadyReplied");
       interaction.deferred = true;
     },
     deferUpdate: async () => {
+      if (interaction.deferred || interaction.replied) throw new Error("InteractionAlreadyReplied");
       interaction.deferred = true;
     },
     reply: async (payload) => replies.push(payload),
